@@ -5,6 +5,26 @@ All notable changes to the MCP Server for WinDbg Crash Analysis project will be 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The streamable-http transport now validates the `Host` and `Origin` headers on every
+  request. Without that check a web page could re-resolve its own hostname to
+  `127.0.0.1` and reach a loopback-bound server from inside the browser, with no MCP
+  client in the path and therefore no tool-call approval in front of it. Loopback and
+  specific bind addresses are allow-listed automatically, so the default
+  `--host 127.0.0.1` needs no configuration. Binding every interface logs a warning and
+  leaves the check off, because an allow-list that cannot be derived would otherwise
+  reject every request.
+
+### Added
+
+- `--allowed-host` and `--allowed-origin` declare extra `Host` and `Origin` values the
+  streamable-http transport accepts, both repeatable. They are how header validation is
+  turned on for a bind to every interface, where the correct values cannot be derived
+  from `--host`.
+
 ## [1.6.0] - 2026-10-23
 
 ### Added

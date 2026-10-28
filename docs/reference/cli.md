@@ -15,6 +15,8 @@ The `mcp-windbg` entry point is equivalent, if its scripts directory is on your 
 | `--transport {stdio,streamable-http}` | `stdio` | Transport protocol. See [Transports](#transports). |
 | `--host HOST` | `127.0.0.1` | Host to bind for the HTTP transport. |
 | `--port PORT` | `8000` | Port to bind for the HTTP transport. |
+| `--allowed-host HOST:PORT` | derived from `--host` | Extra `Host` header value the HTTP transport accepts. Repeatable. Needed to protect a bind to every interface, where the value cannot be derived. See [DNS rebinding protection](#dns-rebinding-protection). |
+| `--allowed-origin ORIGIN` | derived from `--host` | Extra browser `Origin` the HTTP transport accepts, e.g. `https://app.example.com`. Repeatable. |
 | `--cdb-path PATH` | auto-detect | Full path to `cdb.exe`. See [Symbols and CDB](#symbols-and-cdb). |
 | `--kd-path PATH` | auto-detect | Full path to `kd.exe`, used for kernel debugging. See [Symbols and CDB](#symbols-and-cdb). |
 | `--symbols-path PATH` | `_NT_SYMBOL_PATH` | Symbol search path used when opening a session. |
@@ -62,6 +64,34 @@ The endpoint is then `http://127.0.0.1:8000/mcp`. See
 !!! warning "The HTTP transport has no authentication"
     Anyone who can reach the port can drive `cdb.exe` on the host. Keep `--host 127.0.0.1`, or
     expose it only on a trusted network or behind an SSH tunnel or authenticating proxy.
+
+### DNS rebinding protection
+
+Binding to `127.0.0.1` keeps the port off the network, but it does not keep a *browser* away
+from it. A page the user visits can re-resolve its own hostname to `127.0.0.1` and then talk
+to this server from inside the browser — the port never had to be exposed. The client
+approval step that normally sits in front of a tool call is not involved on that path,
+because there is no MCP client in it.
+
+The transport therefore validates the `Host` header on every request and rejects anything
+that is not on the allow-list, which is what stops a rebound name: the request arrives with
+`Host: attacker.example:8000`. `Origin` is validated too when the caller sends one; ordinary
+non-browser MCP clients send none and are unaffected.
+
+Loopback binds are allow-listed automatically and need no configuration. If you bind a
+specific address, that address is allow-listed. If you bind every interface
+(`--host 0.0.0.0`), the valid `Host` values cannot be derived — a client may reach the
+server by any name that resolves to it — so declare them yourself:
+
+```bash
+mcp-windbg --transport streamable-http --host 0.0.0.0 --port 8000 \
+  --allowed-host debughost.corp.example:8000
+```
+
+Binding every interface with no `--allowed-host` logs a warning and leaves the check off,
+because enabling it with an empty allow-list would reject every request. A `0.0.0.0` bind
+is reachable from the network directly anyway, so rebinding is not the main risk there —
+unrestricted access to `cdb.exe` is, as the warning above says.
 
 ## Symbols and CDB
 

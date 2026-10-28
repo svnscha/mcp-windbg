@@ -53,6 +53,18 @@ def main():
     )
     parser.add_argument("--host", type=str, default="127.0.0.1", help="Host to bind HTTP server to (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8000, help="Port to bind HTTP server to (default: 8000)")
+    parser.add_argument(
+        "--allowed-host", action="append", metavar="HOST:PORT", dest="allowed_hosts",
+        help="Additional Host header value accepted by the HTTP transport (repeatable). "
+             "Needed to protect a bind to every interface (0.0.0.0 or ::), where the value "
+             "cannot be derived; loopback and specific binds are allow-listed automatically.",
+    )
+    parser.add_argument(
+        "--allowed-origin", action="append", metavar="ORIGIN", dest="allowed_origins",
+        help="Additional browser Origin accepted by the HTTP transport (repeatable), "
+             "e.g. https://app.example.com. Non-browser clients send no Origin and are "
+             "unaffected.",
+    )
 
     args = parser.parse_args()
 
@@ -101,6 +113,8 @@ def main():
             init_commands=init_commands,
             kernel_init_commands=kernel_init_commands,
             log_dir=args.log_dir,
+            allowed_hosts=args.allowed_hosts,
+            allowed_origins=args.allowed_origins,
         ))
 
 
