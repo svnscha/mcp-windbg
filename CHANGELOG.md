@@ -12,18 +12,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The streamable-http transport now validates the `Host` and `Origin` headers on every
   request. Without that check a web page could re-resolve its own hostname to
   `127.0.0.1` and reach a loopback-bound server from inside the browser, with no MCP
-  client in the path and therefore no tool-call approval in front of it. Loopback and
-  specific bind addresses are allow-listed automatically, so the default
-  `--host 127.0.0.1` needs no configuration. Binding every interface logs a warning and
-  leaves the check off, because an allow-list that cannot be derived would otherwise
-  reject every request.
+  client in the path and therefore no tool-call approval in front of it. A `Host` that
+  is not allow-listed is answered `421`, a mismatched `Origin` `403`, and a request with
+  no `Origin` is unaffected, so non-browser clients keep working. Loopback is
+  allow-listed for every bind, including `--host 0.0.0.0`, which reaches loopback too;
+  a specific bind address allow-lists itself. The default `--host 127.0.0.1` needs no
+  configuration.
 
 ### Added
 
 - `--allowed-host` and `--allowed-origin` declare extra `Host` and `Origin` values the
-  streamable-http transport accepts, both repeatable. They are how header validation is
-  turned on for a bind to every interface, where the correct values cannot be derived
-  from `--host`.
+  streamable-http transport accepts, both repeatable. They add to what the bind address
+  derives rather than replacing it. They are needed for a bind to every interface, where
+  the names clients use cannot be derived, and for a client that reaches the server on a
+  different local port through an SSH tunnel or a container port mapping, which sends
+  that port in `Host`. A trailing `:*` accepts the declared name on any port.
 
 ## [1.6.0] - 2026-10-23
 

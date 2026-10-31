@@ -1,0 +1,33 @@
+name: HTTP allowed-host is additive
+description: >
+  --allowed-host adds to the allow-list the bind address derives, it does not replace
+  it. A declared name is accepted, the loopback names still are, and an undeclared name
+  is still rejected. The :* form accepts the declared name on any port, which is what a
+  tunnel or container port mapping needs.
+transport: streamable-http
+server:
+  args:
+    - "--allowed-host"
+    - "debughost.example:*"
+http_header_checks:
+  - name: the declared name is accepted
+    host: debughost.example:8000
+    expect_status: 200
+
+  - name: the declared name is accepted on a mapped port
+    host: debughost.example:9000
+    expect_status: 200
+
+  # localhost comes only from the loopback alias list, not from the bind address, so
+  # it is the value that goes missing if the option replaces instead of adds.
+  - name: localhost is still accepted, so the option added rather than replaced
+    host: "localhost:{port}"
+    expect_status: 200
+
+  - name: the bind address is still accepted
+    host: "127.0.0.1:{port}"
+    expect_status: 200
+
+  - name: an undeclared name is still rejected
+    host: attacker.example:8000
+    expect_status: 421

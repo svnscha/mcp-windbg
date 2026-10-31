@@ -291,6 +291,18 @@ def _authority(host: str, port: int) -> str:
     return f"{host}:{port}"
 
 
+def _is_loopback(host: str) -> bool:
+    """True if a bind address refers only to this machine."""
+    return host in _LOOPBACK_HOSTS or host == "::1"
+
+
+def _loopback_entries(port: int) -> tuple[List[str], List[str]]:
+    """The Host and Origin values a caller on this machine uses to reach the port."""
+    hosts = [f"{alias}:{port}" for alias in _LOOPBACK_HOSTS]
+    origins = [f"http://{alias}:{port}" for alias in _LOOPBACK_HOSTS]
+    return hosts, origins
+
+
 def _build_security_settings(
     host: str,
     port: int,
@@ -307,35 +319,43 @@ def _build_security_settings(
 
     A missing Origin is accepted by the SDK, so non-browser MCP clients are unaffected.
 
-    Loopback and specific binds derive their own allow-list. A wildcard bind cannot, so
-    it keeps today's behaviour - protection off - and warns, rather than refusing to
-    start or enabling a check that would reject every request.
+    Protection is always on. Loopback is allow-listed for every bind, because every
+    bind can be reached over loopback: binding one interface does not stop a browser
+    on this machine, and a wildcard bind includes loopback outright. A specific bind
+    additionally allow-lists itself. Any other name a client uses cannot be derived
+    from the bind address, so --allowed-host and --allowed-origin add to the list.
+
+    The allow-list holds whole authorities, so the port is part of the match. A caller
+    that reaches the server on a different local port - through an SSH tunnel or a
+    container port mapping - sends that port in Host and is rejected 421 until the
+    mapped authority is passed with --allowed-host.
     """
     hosts = list(allowed_hosts or [])
     origins = list(allowed_origins or [])
 
     if host in _WILDCARD_BINDS:
-        # Bound to every interface: the valid Host values cannot be derived, because a
-        # client may address this server by any name that resolves here. Enabling the
-        # check with an empty allow-list would reject every request, so it stays off
-        # and the operator is told how to turn it on.
-        if not hosts:
+        # Bound to every interface, which includes loopback, so a browser on this
+        # machine can still be rebound onto this port. The check therefore stays on
+        # with loopback allow-listed; any other name has to be declared, because it
+        # cannot be derived from the bind.
+        if not allowed_hosts:
             logger.warning(
-                "--host %s binds every interface, so the Host header cannot be validated "
-                "automatically and DNS rebinding protection is OFF. Pass --allowed-host "
-                "HOST:PORT for each name clients use (repeatable), or bind a specific "
-                "address such as 127.0.0.1.",
+                "--host %s binds every interface. DNS rebinding protection is ON with the "
+                "loopback names allow-listed, so a client that reaches this server by any "
+                "other name is rejected with 421. Pass --allowed-host HOST:PORT for each "
+                "name clients use (repeatable), or bind a specific address such as "
+                "127.0.0.1.",
                 host or "0.0.0.0",
             )
-            return TransportSecuritySettings(enable_dns_rebinding_protection=False)
     else:
         authority = _authority(host, port)
         hosts.append(authority)
         origins.extend([f"http://{authority}", f"https://{authority}"])
-        if host in _LOOPBACK_HOSTS or host == "::1":
-            for alias in _LOOPBACK_HOSTS:
-                hosts.append(f"{alias}:{port}")
-                origins.append(f"http://{alias}:{port}")
+
+    if host in _WILDCARD_BINDS or _is_loopback(host):
+        loopback_hosts, loopback_origins = _loopback_entries(port)
+        hosts.extend(loopback_hosts)
+        origins.extend(loopback_origins)
 
     # de-duplicate, keep order stable for readable logs
     hosts = list(dict.fromkeys(hosts))
@@ -347,7 +367,7 @@ def _build_security_settings(
     )
 
 
-async def serve_http(  # pragma: no cover - HTTP transport cannot flush coverage on Windows teardown (verified e2e in http_transport.yaml)
+async def serve_http(  # pragma: no cover - HTTP transport cannot flush coverage on Windows teardown (verified e2e in the http_*.yaml scenarios)
     host: str = "127.0.0.1",
     port: int = 8000,
     cdb_path: Optional[str] = None,

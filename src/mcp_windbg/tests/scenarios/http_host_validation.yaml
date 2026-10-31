@@ -1,0 +1,38 @@
+name: HTTP Host validation
+description: >
+  DNS rebinding protection is on by default over streamable-http. A request carrying a
+  Host the server does not allow-list is rejected by the transport before it reaches any
+  tool, while the loopback client the MCP session uses is unaffected.
+transport: streamable-http
+http_header_checks:
+  - name: a rebound hostname is rejected
+    host: attacker.example:8000
+    expect_status: 421
+
+  - name: a foreign host with no port is rejected
+    host: attacker.example
+    expect_status: 421
+
+  - name: the right name on the wrong port is rejected
+    host: "127.0.0.1:1"
+    expect_status: 421
+
+  - name: the loopback authority the client uses is accepted
+    host: "127.0.0.1:{port}"
+    expect_status: 200
+
+  - name: localhost is accepted for a loopback bind
+    host: "localhost:{port}"
+    expect_status: 200
+
+  - name: a browser Origin from a rebound page is rejected
+    host: "127.0.0.1:{port}"
+    origin: http://attacker.example
+    expect_status: 403
+
+steps:
+  - list_tools: true
+    expect:
+      contains:
+        - open_cdb_dump
+        - run_cdb_command

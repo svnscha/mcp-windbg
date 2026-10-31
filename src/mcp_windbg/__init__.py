@@ -56,14 +56,17 @@ def main():
     parser.add_argument(
         "--allowed-host", action="append", metavar="HOST:PORT", dest="allowed_hosts",
         help="Additional Host header value accepted by the HTTP transport (repeatable). "
-             "Needed to protect a bind to every interface (0.0.0.0 or ::), where the value "
-             "cannot be derived; loopback and specific binds are allow-listed automatically.",
+             "Adds to the allow-list the bind address derives, which always includes "
+             "loopback. Needed for a bind to every interface (0.0.0.0 or ::), where the "
+             "names clients use cannot be derived, and for a client reaching the server on "
+             "a different local port through a tunnel or port mapping. A trailing :* "
+             "accepts the declared name on any port.",
     )
     parser.add_argument(
         "--allowed-origin", action="append", metavar="ORIGIN", dest="allowed_origins",
         help="Additional browser Origin accepted by the HTTP transport (repeatable), "
-             "e.g. https://app.example.com. Non-browser clients send no Origin and are "
-             "unaffected.",
+             "e.g. https://app.example.com. Adds to what the bind address derives. "
+             "Non-browser clients send no Origin and are unaffected.",
     )
 
     args = parser.parse_args()
