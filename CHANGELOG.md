@@ -19,14 +19,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a specific bind address allow-lists itself. The default `--host 127.0.0.1` needs no
   configuration.
 
+### Changed
+
+- **A client that reaches the server under a name or port the server cannot derive is now
+  answered `421` and needs `--allowed-host`.** The allow-list holds whole authorities, so
+  the port is part of the match. Two deployments are affected:
+  - a tunnel or container port mapping, where the client sends the *local* port rather
+    than the bound one. `ssh -L 9000:localhost:8000` makes the client send
+    `Host: localhost:9000`, which a server bound to `:8000` does not allow-list.
+    `docker run -p 9000:8000` behaves the same way.
+  - `--host 0.0.0.0` reached by any name other than loopback, for example
+    `debughost.corp.example:8000`. Loopback stays allow-listed on a wildcard bind, so a
+    client on the same machine keeps working; every other name has to be declared.
+
+  Declare the authority the client actually uses:
+
+  ```bash
+  mcp-windbg --transport streamable-http --port 8000 --allowed-host localhost:9000
+  mcp-windbg --transport streamable-http --host 0.0.0.0 --port 8000 \
+    --allowed-host debughost.corp.example:8000
+  ```
+
+  Use a trailing `:*` when the forwarded port varies: `--allowed-host "localhost:*"`.
+  The default `--host 127.0.0.1` with a client on the same machine needs no configuration
+  and is unaffected. A `421` whose body reads `Invalid Host header` is always this.
+
 ### Added
 
 - `--allowed-host` and `--allowed-origin` declare extra `Host` and `Origin` values the
   streamable-http transport accepts, both repeatable. They add to what the bind address
-  derives rather than replacing it. They are needed for a bind to every interface, where
-  the names clients use cannot be derived, and for a client that reaches the server on a
-  different local port through an SSH tunnel or a container port mapping, which sends
-  that port in `Host`. A trailing `:*` accepts the declared name on any port.
+  derives rather than replacing it. A trailing `:*` on `--allowed-host` accepts the
+  declared name on any port. See Changed, above, for when you need them.
 
 ## [1.6.0] - 2026-10-23
 
