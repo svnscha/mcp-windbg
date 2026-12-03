@@ -17,7 +17,7 @@ uv run pytest src/mcp_windbg/tests/ -v                             # full test s
 uv run pytest src/mcp_windbg/tests/ -v -m "not live"              # hermetic subset (no CDB)
 uv run python -m mcp_windbg --verbose                              # run the server (stdio)
 uv run python -m mcp_windbg --transport streamable-http --port 8000   # HTTP transport
-pwsh scripts/Switch-McpWindbg.ps1 Local       # Claude Code in this checkout: use the working copy
+pwsh scripts/Switch-McpWindbg.ps1 Local       # this checkout's MCP client: use the working copy
 pwsh scripts/Switch-McpWindbg.ps1 Released    # back to the published plugins, updated
 ```
 
@@ -100,6 +100,20 @@ absent, so `-m "not live"` always runs and stays green off-Windows. See
 `*.dmp`, so a new fixture is added deliberately: check it for sensitive data first, then list it
 there.
 
+**The fakes are not the debugger.** Real cdb/kd prefix the completion marker with the prompt
+(`0:000>`, `1:001:x86>`, `8: kd>`, `kd>`, `lkd>`, `?:???>` for a running live target,
+`*BUSY* ...`), and since the prompt carries no newline, a command's first output line is
+prompt-prefixed too. The hermetic `_FakeProc` emits bare markers, so a green hermetic suite is
+no evidence for marker, reader or transport changes: gate those on the live suite and on
+`-m kernel` against a real target. The substring marker test in `debug_session.py` is
+load-bearing; never parse or enumerate prompt forms on the pipe path. When the fake is touched,
+parameterise it over the prompt forms above.
+
+**A `-remote` client whose target is running** prints its `Connected to server with ...`
+banner, replays the server transcript, then nothing: no prompt, and no answer to a marker.
+`remote_open_running.yaml` is the regression gate for that startup path;
+`test_remote_startup.py` is only the floor.
+
 **Kernel scenarios.** `kernel_dump.yaml` opens a committed kernel minidump and needs only
 `kd.exe`, so it runs in CI. `kernel_session.yaml` drives a real kernel target through `kd.exe`. CI has
 no target machine, so it skips there; locally, point it at a debuggable VM or box and it runs.
@@ -114,6 +128,28 @@ uv run pytest src/mcp_windbg/tests/ -m kernel -v
 Kernel code paths that CI cannot reach are held up by the hermetic fake-`kd.exe` tests in
 `tests/test_kd_session.py`. Treat those as the CI floor, not as proof the feature works: before
 shipping a kernel change, run the `kernel` marker against a real target.
+
+### Test VM recipes
+
+For locale and kernel reproductions on a Hyper-V Windows guest:
+
+- **Code page switching.** Set `ACP`, `OEMCP` and `MACCP` under
+  `HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage` (936/936/10008 Chinese, 65001 for all
+  three UTF-8, 1252/437/10000 Western), run `Set-WinSystemLocale`, then reboot. Nothing changes
+  before the reboot.
+- **KDNET target.** With Secure Boot off, run `bcdedit /dbgsettings net hostip:<host IP>
+  port:50005 key:1.2.3.4` and `bcdedit /debug on`, then reboot; the host connection string is
+  `net:port=50005,key=1.2.3.4`. The host's Default Switch IP changes, so re-read it each time
+  with `Get-NetIPAddress -InterfaceAlias "vEthernet (Default Switch)"` before setting `hostip`.
+  Set `/debug off` after use. Local KD (`/dbgsettings local`, `kd -kl`, prompt `lkd>`) is not
+  reachable through `open_kd_session`, which only does `-k`.
+- **Real kernel dumps.** Attach over KDNET, send `.crash` (bugcheck 0xE2) and resume with `g`;
+  the guest writes `C:\Windows\MEMORY.DMP` plus a minidump and reboots. `q` in a kd session
+  leaves the target halted: reattach and close with resume to free it. `cdb -z` opens kernel
+  dumps with output identical to `kd -z`.
+- **Deploying a branch without git.** `curl.exe -sL -o branch.zip
+  https://github.com/svnscha/mcp-windbg/archive/refs/heads/<branch>.zip`, then `tar.exe -xf
+  branch.zip`, which extracts to `mcp-windbg-<branch>`. The test dumps come with the zip.
 
 ## Layout
 
@@ -138,13 +174,22 @@ pyproject.toml       project + dependency config         server.json   MCP regis
 
 ## Conventions
 
-Topic-scoped conventions live in `.claude/rules/` and load automatically when you read a
-matching file:
+Markdown typography applies to every `*.md` in the repo (README, this file, the docs guide):
 
-- `markdown.md` - Markdown typography for every `*.md`: plain hyphens (no em/en dashes), no
-  emojis. Run `pwsh scripts/Format-Docs.ps1`. (`**/*.md`)
-- `documentation.md` - authoring style for the `docs/` user guide (scenario-first, link to
-  the reference, sentence-case). (`docs/**`)
+- Use a plain hyphen `-`. Never use an em dash (U+2014) or an en dash (U+2013). Write ranges as
+  "0 to 9" or with a hyphen, and break a clause with a comma, parentheses, or a new sentence
+  instead of a dash.
+- No emojis anywhere. The fix is wording, not deletion (for example write "Planned", not a
+  construction-sign emoji), so they are reported, not stripped.
+
+Run the formatter, which scans every `*.md` (skipping vendored/generated trees):
+
+```powershell
+pwsh scripts/Format-Docs.ps1            # fix dashes, report emoji
+pwsh scripts/Format-Docs.ps1 -Check     # verify only (non-zero exit if not clean)
+```
+
+Authoring style for the `docs/` user guide is in [docs/AGENTS.md](docs/AGENTS.md).
 
 Tool and CLI facts come from `src/mcp_windbg/server_api.py` (tool schemas) and
 `src/mcp_windbg/__init__.py` (command-line options). Keep `docs/reference/` in sync with them.
@@ -212,6 +257,14 @@ No user facing commits found since c7ae1a6 - skipping
 `could not be parsed` means the subject was not a Conventional Commit, so it counted for nothing.
 `No user facing commits found` means everything that did parse was a hidden type. Neither is an
 error; both mean there is nothing to release yet.
+
+**Squash-merge with an empty body.** A squash merge puts the whole PR description into the
+commit body, and release-please parses bodies strictly: a line like `Note: ... _call(x, y)`
+reads as a footer and fails, so the commit silently counts for nothing. Merge contributor PRs
+with `gh pr merge N --squash --body ""`. If one already slipped through, add
+`BEGIN_COMMIT_OVERRIDE`, the conventional subject, and `END_COMMIT_OVERRIDE` on separate lines
+to the merged PR's description, then re-run release-please
+(`gh workflow run release-please.yml --ref develop`).
 
 **A config change does not rewrite an open release PR.** release-please leaves an existing
 release PR alone when the version it computes has not changed, so fixing something that only

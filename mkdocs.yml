@@ -10,6 +10,7 @@ repo_name: svnscha/mcp-windbg
 copyright: Copyright &copy; svnscha - MIT License
 
 docs_dir: docs
+exclude_docs: AGENTS.md
 
 extra_css:
   - assets/extra.css

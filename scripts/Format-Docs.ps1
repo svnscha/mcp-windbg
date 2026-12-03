@@ -3,7 +3,7 @@
     Normalize Markdown typography for the documentation.
 
 .DESCRIPTION
-    Enforces the Markdown typography rules in .claude/rules/markdown.md across every
+    Enforces the Markdown typography rules in AGENTS.md (Conventions) across every
     *.md file under -Path:
 
       - Replaces em dashes (U+2014) and en dashes (U+2013) with a plain hyphen "-".
@@ -82,7 +82,7 @@ if ($changed.Count) {
 }
 
 if ($emojiHits.Count) {
-    Write-Warning ("Emoji found (remove by hand - see .claude/rules/markdown.md): {0}" -f $emojiHits.Count)
+    Write-Warning ("Emoji found (remove by hand - see AGENTS.md, Conventions): {0}" -f $emojiHits.Count)
     $emojiHits | ForEach-Object { Write-Warning "  $_" }
 }
 

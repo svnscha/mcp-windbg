@@ -2,7 +2,7 @@ name: Kernel session against a real target
 description: >
   Attach to a real kernel target with kd.exe, run kernel-mode commands, and
   release the target on close. Needs a live target: set
-  MCP_WINDBG_KERNEL_CONNECTION to its -k connection string (see CLAUDE.md).
+  MCP_WINDBG_KERNEL_CONNECTION to its -k connection string (see AGENTS.md).
   Skipped when kd.exe or the target is absent, so CI stays green.
 requires:
   kernel: true

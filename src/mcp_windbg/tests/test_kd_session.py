@@ -8,7 +8,7 @@ the real ``_startup`` handshake without a cable.
 
 The genuine article is covered by ``scenarios/kernel_session.yaml``, which drives
 a real kernel target when MCP_WINDBG_KERNEL_CONNECTION is set (see the local
-coverage workflow in CLAUDE.md).
+coverage workflow in AGENTS.md).
 """
 
 from __future__ import annotations

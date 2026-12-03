@@ -69,7 +69,7 @@ jobs:
         uv run coverage combine
         # The floor has margin for cross-version and cdb-output jitter across the
         # Windows x 5-Python-version matrix. Kernel scenarios skip here (no target),
-        # so kd_session is held up by its hermetic tests; see CLAUDE.md for the
+        # so kd_session is held up by its hermetic tests; see AGENTS.md for the
         # local run that covers it for real.
         uv run coverage report --fail-under=88
 

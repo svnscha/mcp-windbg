@@ -5,7 +5,7 @@ description: >
   handler re-freezing it, an ordinary command afterwards breaks in by itself,
   and a CTRL+BREAK issued the instant 'g' returns is not swallowed by a
   debugger that had not read the 'g' yet. Needs a live target: set
-  MCP_WINDBG_KERNEL_CONNECTION to its -k connection string (see CLAUDE.md).
+  MCP_WINDBG_KERNEL_CONNECTION to its -k connection string (see AGENTS.md).
 requires:
   kernel: true
 server:
