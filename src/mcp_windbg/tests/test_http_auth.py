@@ -1,0 +1,203 @@
+"""Bearer-token authentication on the streamable-http transport.
+
+Drives the ASGI app serve_http runs (_http_app over _http_session_manager) with
+raw ASGI requests, so no HTTP client library or open port is needed.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+import anyio
+import pytest
+
+from mcp_windbg import server as server_module
+from mcp_windbg.http_auth import (
+    BearerTokenMiddleware,
+    check_http_exposure,
+    is_loopback_host,
+    resolve_auth_token,
+)
+
+INITIALIZE = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0"},
+    },
+}
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+async def _post(app, host="127.0.0.1:8000", authorization=None):
+    headers = [
+        (b"host", host.encode()),
+        (b"content-type", b"application/json"),
+        (b"accept", b"application/json, text/event-stream"),
+    ]
+    if authorization:
+        headers.append((b"authorization", authorization.encode()))
+    body = json.dumps(INITIALIZE).encode()
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/mcp/",
+        "raw_path": b"/mcp/",
+        "root_path": "",
+        "query_string": b"",
+        "headers": headers,
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8000),
+    }
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await anyio.sleep_forever()
+
+    status = {}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            status["code"] = message["status"]
+            status["headers"] = {k.decode().lower(): v.decode() for k, v in message["headers"]}
+
+    with anyio.fail_after(10):
+        await app(scope, receive, send)
+    return status
+
+
+async def _with_app(auth_token=None, **request):
+    manager = server_module._http_session_manager(
+        server_module._create_server(transport="streamable-http"),
+        server_module._build_security_settings("127.0.0.1", 8000),
+    )
+    app = server_module._http_app(manager, auth_token)
+    async with app.router.lifespan_context(app):
+        return await _post(app, **request)
+
+
+async def _status(auth_token=None, **request):
+    return (await _with_app(auth_token, **request))["code"]
+
+
+@pytest.mark.anyio
+async def test_without_a_token_a_loopback_request_is_served(monkeypatch):
+    monkeypatch.setattr(server_module, "_sessions", {})
+    assert await _status() == 200
+
+
+@pytest.mark.anyio
+async def test_token_required_when_configured(monkeypatch):
+    monkeypatch.setattr(server_module, "_sessions", {})
+    assert await _status(auth_token="s3cret") == 401
+    assert await _status(auth_token="s3cret", authorization="Bearer wrong") == 401
+    assert await _status(auth_token="s3cret", authorization="s3cret") == 401
+    assert await _status(auth_token="s3cret", authorization="Bearer s3cret") == 200
+
+
+@pytest.mark.anyio
+async def test_a_refused_request_is_told_the_scheme():
+    refused = await _with_app(auth_token="s3cret")
+    assert refused["headers"]["www-authenticate"] == 'Bearer realm="mcp-windbg"'
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("authorization", ["bearer s3cret", "BEARER s3cret", "Bearer  s3cret "])
+async def test_bearer_scheme_is_case_insensitive(monkeypatch, authorization):
+    monkeypatch.setattr(server_module, "_sessions", {})
+    assert await _status(auth_token="s3cret", authorization=authorization) == 200
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("authorization", ["Basic s3cret", "Bearer", "Bearers3cret", "Bearer s3cret extra"])
+async def test_other_authorization_forms_are_refused(authorization):
+    assert await _status(auth_token="s3cret", authorization=authorization) == 401
+
+
+@pytest.mark.anyio
+async def test_the_token_does_not_replace_host_validation(monkeypatch):
+    """The token check sits in front of the transport's Host check, not in its place."""
+    monkeypatch.setattr(server_module, "_sessions", {})
+    assert await _status(
+        auth_token="s3cret", authorization="Bearer s3cret", host="attacker.example:8000"
+    ) == 421
+
+
+@pytest.mark.anyio
+async def test_a_token_keeps_the_sse_response(monkeypatch):
+    """Long tool calls rely on SSE responses (#165); the wrapped app must not change that."""
+    monkeypatch.setattr(server_module, "_sessions", {})
+    served = await _with_app(auth_token="s3cret", authorization="Bearer s3cret")
+    assert served["code"] == 200
+    assert served["headers"]["content-type"].startswith("text/event-stream")
+
+
+@pytest.mark.parametrize("host, loopback", [
+    ("127.0.0.1", True), ("127.0.0.2", True), ("localhost", True), ("::1", True),
+    ("[::1]", True), ("0.0.0.0", False), ("::", False), ("", False), ("10.0.0.5", False),
+    ("debugbox", False),
+])
+def test_is_loopback_host(host, loopback):
+    assert is_loopback_host(host) is loopback
+
+
+def test_exposed_bind_without_token_is_refused():
+    with pytest.raises(SystemExit, match="MCP_WINDBG_AUTH_TOKEN"):
+        check_http_exposure("0.0.0.0", None, False)
+
+
+@pytest.mark.parametrize("host, token, allow", [
+    ("127.0.0.1", None, False),
+    ("0.0.0.0", "s3cret", False),
+    ("0.0.0.0", None, True),
+])
+def test_exposure_check_passes(host, token, allow):
+    check_http_exposure(host, token, allow)
+
+
+def test_empty_token_is_rejected():
+    with pytest.raises(ValueError):
+        BearerTokenMiddleware(lambda *a: None, "")
+
+
+@pytest.mark.anyio
+async def test_token_check_passes_non_http_scopes_through():
+    seen = []
+
+    async def inner(scope, receive, send):
+        seen.append(scope["type"])
+
+    await BearerTokenMiddleware(inner, "s3cret")({"type": "lifespan"}, None, None)
+    assert seen == ["lifespan"]
+
+
+@pytest.mark.parametrize("cli, env, expected", [
+    ("abc ", None, "abc"),          # cmd: set TOKEN=abc && ... keeps the space
+    (None, " abc\r\n", "abc"),
+    (None, "   ", None),            # whitespace only is no token, so exposure is checked
+    (None, None, None),
+    ("cli", "env", "cli"),          # the flag wins over the environment
+])
+def test_auth_token_is_resolved_without_stray_whitespace(cli, env, expected):
+    environ = {} if env is None else {"MCP_WINDBG_AUTH_TOKEN": env}
+    assert resolve_auth_token(cli, environ) == expected
+
+
+@pytest.mark.parametrize("kind", ["cdb", "kd"])
+def test_session_ids_carry_128_random_bits(kind):
+    assert re.fullmatch(rf"{kind}-[0-9a-f]{{32}}", server_module._new_session_id(kind))

@@ -317,6 +317,38 @@ async def test_debugger_error_reaches_caller_without_traceback(tool_handler, kin
     assert message.count("PROCESS ffffc48d14520040") == 1
 
 
+@pytest.mark.anyio
+async def test_unexpected_error_reaches_caller_without_traceback(tool_handler, caplog):
+    class BrokenSession:
+        is_live_session = True
+
+        def send_command(self, command, timeout):
+            raise RuntimeError("reader thread died")
+
+    server_module._sessions["test-session"] = {
+        "session": BrokenSession(),
+        "kind": "cdb",
+        "label": "test target",
+    }
+    with caplog.at_level("ERROR", logger="mcp_windbg.server"):
+        with pytest.raises(server_module.MCPError) as exc:
+            await tool_handler(
+                None,
+                CallToolRequestParams(
+                    name="run_cdb_command",
+                    arguments={"session_id": "test-session", "command": "k"},
+                ),
+            )
+
+    # The trace names source paths and internals; it belongs in the server log,
+    # not in what an HTTP client gets back.
+    message = exc.value.message
+    assert "reader thread died" in message
+    assert "Traceback" not in message
+    assert "server.py" not in message
+    assert "Traceback" in caplog.text
+
+
 class _ProgressRecorder:
     """Stands in for the per-request ServerSession of a call's context."""
 

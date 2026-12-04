@@ -161,6 +161,7 @@ src/mcp_windbg/
   server_api.py      Tool param models + list_tools + packaged prompt handlers
   cdb_session.py     CDBSession: spawns cdb.exe, sends commands, reads output
   filter_script.py   --filter-script loader and tool content hooks
+  http_auth.py       HTTP transport bearer-token auth and the unauthenticated-bind check
   prompts/           prompt templates (dump-triage.prompt.md)
   tests/             e2e harness: e2e/ (runner + harness), scenarios/*.yaml, dumps/
 scripts/             check-version-consistency.ps1, validate-server-schema.py, Format-Docs.ps1,

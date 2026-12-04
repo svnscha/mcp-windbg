@@ -43,6 +43,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Use a trailing `:*` when the forwarded port varies: `--allowed-host "localhost:*"`.
   The default `--host 127.0.0.1` with a client on the same machine needs no configuration
   and is unaffected. A `421` whose body reads `Invalid Host header` is always this.
+- **The server now refuses to bind a non-loopback `--host` without a token.** Anyone who can
+  reach the port can run debugger commands on the host, so `--host 0.0.0.0` (or any other
+  non-loopback address) needs `MCP_WINDBG_AUTH_TOKEN` or `--auth-token`, or
+  `--allow-unauthenticated` for a network you trust. A loopback bind is unaffected.
+- Session ids carry the full 128 random bits instead of 32, since every HTTP client shares the
+  session registry: `cdb-` or `kd-` followed by 32 hex digits. `--log-dir` file names follow,
+  and `read_debugger_log` still reads logs named with the 8-digit ids 1.6.0 issued.
+- An unexpected error in a tool call no longer returns a Python stack trace to the client, and
+  `--verbose` no longer turns on Starlette's debug mode, whose error page did the same over
+  HTTP. The trace goes to the server log.
 
 - Over `--transport streamable-http`, tool calls are answered over SSE instead of a
   plain JSON response, so the response starts at once. A client must now accept both
@@ -60,6 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streamable-http transport accepts, both repeatable. They add to what the bind address
   derives rather than replacing it. A trailing `:*` on `--allowed-host` accepts the
   declared name on any port. See Changed, above, for when you need them.
+- Optional bearer-token authentication for the streamable-http transport. With
+  `MCP_WINDBG_AUTH_TOKEN` (preferred, it stays out of the process list) or `--auth-token` set,
+  every request must send `Authorization: Bearer <token>` and anything else is answered `401`.
+  `--allow-unauthenticated` waives the token for a non-loopback bind.
 
 ### Fixed
 
