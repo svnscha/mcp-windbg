@@ -322,8 +322,13 @@ PR and commits the result. It records the project's own version, so every bump l
 release behind - which is what `uv lock --check` in the build now fails on. Left to `extra-files`
 a 900-line generated lockfile would be re-serialised by a tool that does not own its format.
 
-**Two setup requirements**, easy to lose track of:
+**Three setup requirements**, easy to lose track of:
 
+- PyPI publishing uses Trusted Publishing (OIDC), not an API token. The PyPI project needs a
+  trusted publisher naming owner `svnscha`, repository `mcp-windbg`, workflow `publish-mcp.yml`
+  and environment `pypi`, and the repository needs a `pypi` environment. PyPI matches on the
+  workflow file the publishing job is defined in, so one entry covers a release and a manual
+  run, and renaming `publish-mcp.yml` breaks the upload until the entry is updated.
 - Settings -> Actions -> General -> "Allow GitHub Actions to create and approve pull requests"
   must stay enabled, or opening the release PR fails with a 403.
 - Releases created with the default `GITHUB_TOKEN` do not trigger other workflows. That is why
@@ -332,6 +337,13 @@ a 900-line generated lockfile would be re-serialised by a tool that does not own
   `pages.yml` gained a `workflow_call` trigger instead of watching `main`. It is also why CI does
   not run on the release PR itself; supply a PAT or GitHub App token to `release-please.yml` if
   you want that gate.
+
+**Pins in the workflows.** Every action is pinned to a commit SHA with its version in a
+trailing comment; Dependabot's `github-actions` updates keep both current. Three pins it does
+not touch are bumped by hand: the uv version (`version:` on every `setup-uv` step),
+`MCP_PUBLISHER_VERSION` with `MCP_PUBLISHER_SHA256` in `publish-mcp-registry.yml` (take both
+from the release's `registry_<version>_checksums.txt`), and the setuptools build backend in
+`pyproject.toml`'s `[build-system]`, which `uv.lock` does not cover.
 
 ## Docs
 
