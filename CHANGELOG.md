@@ -5,9 +5,9 @@ All notable changes to the MCP Server for WinDbg Crash Analysis project will be 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.7.0] - 2026-12-04
 
-### Fixed
+### Security
 
 - The streamable-http transport now validates the `Host` and `Origin` headers on every
   request. Without that check a web page could re-resolve its own hostname to
@@ -15,9 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   client in the path and therefore no tool-call approval in front of it. A `Host` that
   is not allow-listed is answered `421`, a mismatched `Origin` `403`, and a request with
   no `Origin` is unaffected, so non-browser clients keep working. Loopback is
-  allow-listed for every bind, including `--host 0.0.0.0`, which reaches loopback too;
+  allow-listed for a loopback bind and for `--host 0.0.0.0`, which reaches loopback too;
   a specific bind address allow-lists itself. The default `--host 127.0.0.1` needs no
-  configuration.
+  configuration. Reported with a patch by @Divyesh4683 (GHSA-cg38-jfj4-m6jc, #173).
 
 ### Changed
 
@@ -44,12 +44,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The default `--host 127.0.0.1` with a client on the same machine needs no configuration
   and is unaffected. A `421` whose body reads `Invalid Host header` is always this.
 
+- Over `--transport streamable-http`, tool calls are answered over SSE instead of a
+  plain JSON response, so the response starts at once. A client must now accept both
+  `application/json` and `text/event-stream`, as the Streamable HTTP spec requires; one
+  that sends `Accept: application/json` alone gets `406 Not Acceptable` with the reason.
+  The MCP SDK client and Claude Code send both (#165, #167).
+- The initial triage of `open_cdb_remote` trims the environment-variable block that
+  `!peb` prints and replaces it with one line naming the count. The PEB, the image path,
+  the command line and the block's address are kept, and an explicit `!peb` through
+  `run_cdb_command` still returns the full list (#160).
+
 ### Added
 
 - `--allowed-host` and `--allowed-origin` declare extra `Host` and `Origin` values the
   streamable-http transport accepts, both repeatable. They add to what the bind address
   derives rather than replacing it. A trailing `:*` on `--allowed-host` accepts the
   declared name on any port. See Changed, above, for when you need them.
+
+### Fixed
+
+- Long tool calls over HTTP no longer time out in the client: every tool call sends a
+  progress notification every 30 s while it runs, on the caller's progress token
+  (#165, #167).
+- A call refused because the session is busy now says what holds it, the running
+  command and how long ago it started, or a `wait_for_break`, instead of always blaming
+  `wait_for_break` (#164, #168).
 
 ## [1.6.0] - 2026-10-23
 
