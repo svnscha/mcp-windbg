@@ -60,6 +60,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streamable-http transport accepts, both repeatable. They add to what the bind address
   derives rather than replacing it. A trailing `:*` on `--allowed-host` accepts the
   declared name on any port. See Changed, above, for when you need them.
+- `--max-output-lines N`, or `MCP_WINDBG_MAX_OUTPUT_LINES`, sets how many lines of
+  output one command may return before the rest is cut with a notice. The default
+  stays 2000, which truncates output that is long on purpose, such as `lm kv` on a
+  kernel dump; `0` means no line cap. The per-line limit of 16384 characters is
+  unchanged (#170).
 
 ### Fixed
 

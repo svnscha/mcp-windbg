@@ -63,6 +63,9 @@ TERMINATE_TIMEOUT = 10
 # end, and the reader kept every line: MAX_PARTIAL_OUTPUT_* only ever
 # bounded the diagnostic snapshot, not the output actually stored. The
 # transport keeps being drained past these, so markers still land.
+# MAX_RETAINED_LINES is the default of --max-output-lines, which a server
+# whose commands print more than that on purpose (`lm kv` on a kernel dump)
+# raises, or sets to 0 for no line cap. The per-line bound is fixed.
 MAX_RETAINED_LINES = 2000
 MAX_RETAINED_LINE_CHARS = 16384
 
@@ -309,10 +312,16 @@ class DebuggerSession:
         timeout: int,
         verbose: bool,
         session_log_path: Optional[str] = None,
+        max_output_lines: Optional[int] = None,
     ):
         self.debugger_path = debugger_path
         self.timeout = timeout
         self.verbose = verbose
+        #: How many lines one command may retain (--max-output-lines). None is
+        #: the default, 0 is no line cap. Set before the reader thread starts.
+        self.max_output_lines = (
+            MAX_RETAINED_LINES if max_output_lines is None else max_output_lines
+        )
 
         #: Every line the debugger prints, appended as it arrives, when the
         #: server was started with a log folder. Opened before the debugger, so
@@ -441,6 +450,7 @@ class DebuggerSession:
             return
 
         buffer: List[str] = []
+        max_lines = self.max_output_lines
         with self.lock:
             self._reader_buffer = buffer
         try:
@@ -485,14 +495,14 @@ class DebuggerSession:
                             + f" ... line truncated at "
                             f"{MAX_RETAINED_LINE_CHARS} characters ..."
                         )
-                    if len(buffer) < MAX_RETAINED_LINES:
+                    if not max_lines or len(buffer) < max_lines:
                         buffer.append(line)
-                    elif len(buffer) == MAX_RETAINED_LINES:
+                    elif len(buffer) == max_lines:
                         # Say so once, then keep draining so the marker
                         # still completes the command.
                         buffer.append(
                             f"... output truncated at "
-                            f"{MAX_RETAINED_LINES} lines ..."
+                            f"{max_lines} lines ..."
                         )
                     self._on_output_line(line)
         except (IOError, ValueError, AttributeError) as e:
@@ -505,9 +515,9 @@ class DebuggerSession:
                 self._debugger_exited = True
                 # The waiter may not have taken a reply published by its marker.
                 self.output_lines.extend(buffer)
-                if len(self.output_lines) > MAX_RETAINED_LINES:
-                    self.output_lines[MAX_RETAINED_LINES:] = [
-                        f"... output truncated at {MAX_RETAINED_LINES} lines ..."
+                if max_lines and len(self.output_lines) > max_lines:
+                    self.output_lines[max_lines:] = [
+                        f"... output truncated at {max_lines} lines ..."
                     ]
             self._close_session_log()
             self._on_debugger_exit()

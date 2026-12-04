@@ -239,7 +239,8 @@ def make_session(monkeypatch):
     the returned proc can be switched to swallow markers afterwards."""
     created = []
 
-    def _factory(timeout=5, live=False, breaks_on_signal=True, prompt="0:000> ", session_log_path=None):
+    def _factory(timeout=5, live=False, breaks_on_signal=True, prompt="0:000> ", session_log_path=None,
+                 max_output_lines=None):
         proc = _FakeProc(
             resumes_on_go=live, breaks_on_signal=breaks_on_signal, prompt=prompt
         )
@@ -247,7 +248,7 @@ def make_session(monkeypatch):
         cls = _LiveSession if live else _Session
         session = cls(
             debugger_path="fake", launch_args=["fake"], timeout=timeout, verbose=False,
-            session_log_path=session_log_path,
+            session_log_path=session_log_path, max_output_lines=max_output_lines,
         )
         created.append(session)
         return session, proc
@@ -1105,6 +1106,48 @@ def test_retained_output_is_bounded_and_says_so(make_session):
     # Draining continued, so the marker still completed the command and the
     # session is usable rather than wedged behind the flood.
     assert session.send_command("r rip") == ["OUT:r rip"]
+
+
+def test_the_line_cap_is_the_sessions_own(make_session):
+    """--max-output-lines: `lm kv` on a kernel dump prints several thousand
+    lines on purpose, and the default cut most of the module list (#170)."""
+    session, _ = make_session(max_output_lines=2500)
+
+    assert len(session.send_command(".flood 2500", timeout=20)) == 2500
+    output = session.send_command(".flood 2501", timeout=20)
+
+    assert len(output) == 2501
+    assert output[-1] == "... output truncated at 2500 lines ..."
+
+
+def test_a_line_cap_of_zero_keeps_every_line(make_session):
+    session, _ = make_session(max_output_lines=0)
+    over = debug_session.MAX_RETAINED_LINES + 500
+
+    output = session.send_command(f".flood {over}", timeout=20)
+
+    assert len(output) == over
+    assert output[-1] == f"flood line {over - 1}"
+
+
+def test_a_line_cap_of_zero_keeps_the_exit_tail_whole(make_session, monkeypatch):
+    monkeypatch.setattr(debug_session, "MAX_RETAINED_LINES", 4)
+    session, proc = make_session(max_output_lines=0)
+    proc.exit_with(*(f"exit tail {i}" for i in range(6)))
+    session.reader_thread.join(timeout=2)
+
+    assert session._take_output() == [f"exit tail {i}" for i in range(6)]
+
+
+def test_a_line_cap_of_zero_still_bounds_a_single_line(make_session):
+    session, proc = make_session(max_output_lines=0)
+    proc._out.put("x" * (debug_session.MAX_RETAINED_LINE_CHARS + 1000))
+
+    output = session.send_command("r rip", timeout=20)
+
+    long_lines = [line for line in output if line.startswith("x")]
+    assert "line truncated" in long_lines[0]
+    assert len(long_lines[0]) < debug_session.MAX_RETAINED_LINE_CHARS + 200
 
 
 def test_a_single_enormous_line_is_bounded(make_session):
