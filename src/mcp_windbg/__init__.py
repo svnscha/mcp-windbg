@@ -42,6 +42,11 @@ def main():
     parser.add_argument("--log-dir", type=str, metavar="DIR",
                         help="Write every line each debugger session prints to DIR/<session_id>.log, "
                              "unfiltered, for read_debugger_log. Off by default")
+    parser.add_argument("--restrict-commands", action="store_true",
+                        help="Refuse debugger commands that reach past the target - .shell, .load, "
+                             ".writemem, .server, script files, aliases and similar - and network "
+                             "paths in tool arguments. Guards against instructions planted in a "
+                             "dump. --init-command is not restricted")
 
     # Transport options
     parser.add_argument(
@@ -101,6 +106,7 @@ def main():
             init_commands=init_commands,
             kernel_init_commands=kernel_init_commands,
             log_dir=args.log_dir,
+            restrict_commands=args.restrict_commands,
         ))
     else:  # pragma: no cover - HTTP transport is verified behaviorally (http_transport.yaml), not line-counted
         asyncio.run(serve_http(
@@ -116,6 +122,7 @@ def main():
             init_commands=init_commands,
             kernel_init_commands=kernel_init_commands,
             log_dir=args.log_dir,
+            restrict_commands=args.restrict_commands,
             allowed_hosts=args.allowed_hosts,
             allowed_origins=args.allowed_origins,
         ))

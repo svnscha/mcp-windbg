@@ -13,6 +13,13 @@ from contextlib import ExitStack, asynccontextmanager
 from .cdb_session import CDBSession
 from .debug_session import DEFAULT_WAIT_FOR_BREAK_TIMEOUT, MAX_RETAINED_LINE_CHARS, DebuggerError
 from .kd_session import KDSession
+from .command_policy import (
+    CommandPolicyError,
+    check_command,
+    check_connection_string,
+    check_local_path,
+    check_symbols_path,
+)
 from .filter_script import FilterScript, load_filter_script
 from .server_api import (
     ListDumps,
@@ -264,12 +271,14 @@ async def serve(
     init_commands: Optional[List[str]] = None,
     kernel_init_commands: Optional[List[str]] = None,
     log_dir: Optional[str] = None,
+    restrict_commands: bool = False,
 ) -> None:
     """Run the WinDbg MCP server with stdio transport."""
     content_filter = load_filter_script(filter_script) if filter_script else None
     server = _create_server(
         cdb_path, kd_path, symbols_path, timeout, verbose, content_filter, "stdio",
         auto_dump_dir_symbols, init_commands, kernel_init_commands, log_dir,
+        restrict_commands,
     )
 
     options = server.create_initialization_options()
@@ -381,6 +390,7 @@ async def serve_http(  # pragma: no cover - HTTP transport cannot flush coverage
     init_commands: Optional[List[str]] = None,
     kernel_init_commands: Optional[List[str]] = None,
     log_dir: Optional[str] = None,
+    restrict_commands: bool = False,
     allowed_hosts: Optional[List[str]] = None,
     allowed_origins: Optional[List[str]] = None,
 ) -> None:
@@ -394,6 +404,7 @@ async def serve_http(  # pragma: no cover - HTTP transport cannot flush coverage
     server = _create_server(
         cdb_path, kd_path, symbols_path, timeout, verbose, content_filter, "streamable-http",
         auto_dump_dir_symbols, init_commands, kernel_init_commands, log_dir,
+        restrict_commands,
     )
 
     security_settings = _build_security_settings(host, port, allowed_hosts, allowed_origins)
@@ -462,6 +473,7 @@ def _create_server(
     init_commands: Optional[List[str]] = None,
     kernel_init_commands: Optional[List[str]] = None,
     log_dir: Optional[str] = None,
+    restrict_commands: bool = False,
 ) -> Server:
     """Create and configure the MCP server with all tools and prompts.
 
@@ -488,6 +500,29 @@ def _create_server(
         if content_filter is None:
             return arguments
         return content_filter.process_input(tool_name, arguments, transport, call_id) or {}
+
+    def enforce_command_policy(tool_name: str, arguments: dict) -> None:
+        """Apply --restrict-commands to a call's arguments (after the input filter)."""
+        if not restrict_commands:
+            return
+
+        def text(key: str) -> Optional[str]:
+            value = arguments.get(key)
+            return value if isinstance(value, str) else None
+
+        try:
+            if tool_name in ("run_cdb_command", "run_kd_command") and text("command"):
+                check_command(text("command"))
+            if tool_name in ("open_cdb_dump", "open_kd_dump"):
+                check_local_path(text("dump_path"), "dump_path")
+            if tool_name == "list_dumps":
+                check_local_path(text("directory_path"), "directory_path")
+            if tool_name in ("open_cdb_remote", "open_kd_session"):
+                check_connection_string(text("connection_string"))
+            if tool_name.startswith("open_"):
+                check_symbols_path(text("symbols_path"))
+        except CommandPolicyError as e:
+            raise MCPError(INVALID_PARAMS, str(e))
 
     def filter_tool_content(tool_name: str, content: list[TextContent], call_id: str) -> list[TextContent]:
         if content_filter is None:
@@ -582,6 +617,7 @@ def _create_server(
         try:
             call_id = uuid.uuid4().hex
             arguments = filter_tool_arguments(name, arguments, call_id)
+            enforce_command_policy(name, arguments)
 
             if name == "list_dumps":
                 # Off the loop: a glob over a big or remote dump share
