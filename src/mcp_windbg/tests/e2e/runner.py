@@ -9,12 +9,15 @@ real server, real transport, real ``cdb.exe``.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import tempfile
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
@@ -221,6 +224,7 @@ async def _run_http(scenario, server_args, remote_server, mapping, timeout) -> N
     try:
         if not harness.wait_for_port(port, timeout=min(timeout, 30)):
             raise AssertionError(f"[{scenario['name']}]: HTTP server never bound to port {port}")
+        await _check_http_headers(scenario, port, mapping)
         url = f"http://127.0.0.1:{port}/mcp"
         try:
             with anyio.fail_after(timeout):
@@ -238,6 +242,73 @@ async def _run_http(scenario, server_args, remote_server, mapping, timeout) -> N
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             process.kill()
+
+
+# A minimal, valid initialize request. The header checks need a request the server
+# would otherwise accept, so that a rejection can only come from the security
+# middleware and not from a malformed body.
+_INITIALIZE_BODY = json.dumps(
+    {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "e2e-header-check", "version": "0"},
+        },
+    }
+).encode()
+
+
+def _post_with_headers(url: str, headers: dict[str, str]) -> int:
+    """POST an initialize request with chosen headers and return the status code.
+
+    urllib rather than an HTTP client library on purpose: it is in the standard
+    library, and it only fills in Host when the caller has not set one, which is what
+    lets this send a Host that does not match the connection.
+    """
+    request = urllib.request.Request(url, data=_INITIALIZE_BODY, method="POST")
+    request.add_header("Content-Type", "application/json")
+    request.add_header("Accept", "application/json, text/event-stream")
+    for name, value in headers.items():
+        request.add_header(name, value)
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return response.status
+    except urllib.error.HTTPError as exc:  # 421 and 403 arrive here
+        return exc.code
+
+
+async def _check_http_headers(scenario, port: int, mapping: dict[str, str]) -> None:
+    """Drive the running server with chosen Host and Origin headers.
+
+    This is the DNS rebinding protection, end to end: the MCP client always sends a
+    Host the server allow-lists, so only a raw request can show what happens to one it
+    does not. A rejection here comes from the transport, before any tool dispatch.
+    """
+    checks = scenario.get("http_header_checks") or []
+    if not checks:
+        return
+
+    port_mapping = dict(mapping, port=str(port))
+    # The trailing slash is the path Mount("/mcp") actually serves; "/mcp" answers 307
+    # at the router, ahead of the security middleware. The MCP client follows that
+    # redirect, and the redirected request is validated like any other.
+    url = f"http://127.0.0.1:{port}/mcp/"
+    for check in checks:
+        label = check.get("name", "http header check")
+        headers = {
+            name.capitalize(): harness.resolve_placeholders(check[name], port_mapping)
+            for name in ("host", "origin")
+            if check.get(name) is not None
+        }
+        status = await anyio.to_thread.run_sync(_post_with_headers, url, headers)
+        expected = check["expect_status"]
+        assert status == expected, (
+            f"[{scenario['name']}] {label}: expected HTTP {expected}, got {status} "
+            f"for {headers}"
+        )
 
 
 async def _run_steps(scenario, session, remote_server, mapping) -> None:

@@ -36,6 +36,7 @@ from mcp.shared.exceptions import MCPError
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import (
     TextContent,
     CallToolResult,
@@ -279,7 +280,95 @@ async def serve(
         await server.run(read_stream, write_stream, options)
 
 
-async def serve_http(  # pragma: no cover - HTTP transport cannot flush coverage on Windows teardown (verified e2e in http_transport.yaml)
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+_WILDCARD_BINDS = ("0.0.0.0", "::", "")
+
+
+def _authority(host: str, port: int) -> str:
+    """host:port, bracketing a bare IPv6 literal as RFC 3986 requires."""
+    if ":" in host and not host.startswith("["):
+        return f"[{host}]:{port}"
+    return f"{host}:{port}"
+
+
+def _is_loopback(host: str) -> bool:
+    """True if a bind address refers only to this machine."""
+    return host in _LOOPBACK_HOSTS or host == "::1"
+
+
+def _loopback_entries(port: int) -> tuple[List[str], List[str]]:
+    """The Host and Origin values a caller on this machine uses to reach the port."""
+    hosts = [f"{alias}:{port}" for alias in _LOOPBACK_HOSTS]
+    origins = [f"http://{alias}:{port}" for alias in _LOOPBACK_HOSTS]
+    return hosts, origins
+
+
+def _build_security_settings(
+    host: str,
+    port: int,
+    allowed_hosts: Optional[List[str]] = None,
+    allowed_origins: Optional[List[str]] = None,
+) -> TransportSecuritySettings:
+    """Build DNS-rebinding protection settings for the streamable-http transport.
+
+    The SDK disables this protection unless it is passed explicitly, so leaving it out
+    lets a page on an attacker-controlled name that re-resolves to 127.0.0.1 reach this
+    server. The Host header is the control that matters: in a rebinding attack the page
+    is served from the rebound name, so the request is same-origin and Origin may be
+    absent, but Host is always the attacker's name and fails the allow-list.
+
+    A missing Origin is accepted by the SDK, so non-browser MCP clients are unaffected.
+
+    Protection is always on. Loopback is allow-listed for a loopback bind and for a
+    wildcard bind, because a wildcard bind includes loopback and a browser on this
+    machine can still be rebound onto the port. A specific bind address allow-lists
+    itself; a specific non-loopback bind does not listen on loopback, so loopback is
+    not added there. Any other name a client uses cannot be derived from the bind
+    address, so --allowed-host and --allowed-origin add to the list.
+
+    The allow-list holds whole authorities, so the port is part of the match. A caller
+    that reaches the server on a different local port - through an SSH tunnel or a
+    container port mapping - sends that port in Host and is rejected 421 until the
+    mapped authority is passed with --allowed-host.
+    """
+    hosts = list(allowed_hosts or [])
+    origins = list(allowed_origins or [])
+
+    if host in _WILDCARD_BINDS:
+        # Bound to every interface, which includes loopback, so a browser on this
+        # machine can still be rebound onto this port. The check therefore stays on
+        # with loopback allow-listed; any other name has to be declared, because it
+        # cannot be derived from the bind.
+        if not allowed_hosts:
+            logger.warning(
+                "--host %s binds every interface. DNS rebinding protection is ON with the "
+                "loopback names allow-listed, so a client that reaches this server by any "
+                "other name is rejected with 421. Pass --allowed-host HOST:PORT for each "
+                "name clients use (repeatable), or bind a specific address such as "
+                "127.0.0.1.",
+                host or "0.0.0.0",
+            )
+    else:
+        authority = _authority(host, port)
+        hosts.append(authority)
+        origins.extend([f"http://{authority}", f"https://{authority}"])
+
+    if host in _WILDCARD_BINDS or _is_loopback(host):
+        loopback_hosts, loopback_origins = _loopback_entries(port)
+        hosts.extend(loopback_hosts)
+        origins.extend(loopback_origins)
+
+    # de-duplicate, keep order stable for readable logs
+    hosts = list(dict.fromkeys(hosts))
+    origins = list(dict.fromkeys(origins))
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=hosts,
+        allowed_origins=origins,
+    )
+
+
+async def serve_http(  # pragma: no cover - HTTP transport cannot flush coverage on Windows teardown (verified e2e in the http_*.yaml scenarios)
     host: str = "127.0.0.1",
     port: int = 8000,
     cdb_path: Optional[str] = None,
@@ -292,6 +381,8 @@ async def serve_http(  # pragma: no cover - HTTP transport cannot flush coverage
     init_commands: Optional[List[str]] = None,
     kernel_init_commands: Optional[List[str]] = None,
     log_dir: Optional[str] = None,
+    allowed_hosts: Optional[List[str]] = None,
+    allowed_origins: Optional[List[str]] = None,
 ) -> None:
     """Run the WinDbg MCP server with Streamable HTTP transport."""
     from starlette.applications import Starlette
@@ -305,7 +396,12 @@ async def serve_http(  # pragma: no cover - HTTP transport cannot flush coverage
         auto_dump_dir_symbols, init_commands, kernel_init_commands, log_dir,
     )
 
-    session_manager = _http_session_manager(server)
+    security_settings = _build_security_settings(host, port, allowed_hosts, allowed_origins)
+    logger.info(
+        "DNS rebinding protection enabled; allowed hosts: %s",
+        ", ".join(security_settings.allowed_hosts),
+    )
+    session_manager = _http_session_manager(server, security_settings)
 
     # ASGI handler for streamable HTTP connections
     async def handle_streamable_http(scope: Scope, receive: Receive, send: Send) -> None:
@@ -333,7 +429,9 @@ async def serve_http(  # pragma: no cover - HTTP transport cannot flush coverage
     await server_instance.serve()
 
 
-def _http_session_manager(server: Server) -> StreamableHTTPSessionManager:
+def _http_session_manager(
+    server: Server, security_settings: TransportSecuritySettings
+) -> StreamableHTTPSessionManager:
     """The streamable-http session manager, answering tool calls over SSE.
 
     With a plain JSON response nothing reaches the client until the tool
@@ -345,8 +443,11 @@ def _http_session_manager(server: Server) -> StreamableHTTPSessionManager:
     The SDK then requires every POST to accept both application/json and
     text/event-stream, as the Streamable HTTP spec asks of clients. A client
     that accepts only application/json gets 406.
+
+    security_settings is required: the SDK switches Host and Origin validation
+    off when it is omitted, which leaves the transport open to DNS rebinding.
     """
-    return StreamableHTTPSessionManager(app=server, json_response=False)
+    return StreamableHTTPSessionManager(app=server, json_response=False, security_settings=security_settings)
 
 
 def _create_server(

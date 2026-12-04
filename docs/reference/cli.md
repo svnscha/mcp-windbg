@@ -15,6 +15,8 @@ The `mcp-windbg` entry point is equivalent, if its scripts directory is on your 
 | `--transport {stdio,streamable-http}` | `stdio` | Transport protocol. See [Transports](#transports). |
 | `--host HOST` | `127.0.0.1` | Host to bind for the HTTP transport. |
 | `--port PORT` | `8000` | Port to bind for the HTTP transport. |
+| `--allowed-host HOST:PORT` | adds to `--host` | Extra `Host` header value the HTTP transport accepts, added to what the bind address derives. Repeatable. A trailing `:*` accepts the name on any port. See [DNS rebinding protection](#dns-rebinding-protection). |
+| `--allowed-origin ORIGIN` | adds to `--host` | Extra browser `Origin` the HTTP transport accepts, e.g. `https://app.example.com`. Repeatable. |
 | `--cdb-path PATH` | auto-detect | Full path to `cdb.exe`. See [Symbols and CDB](#symbols-and-cdb). |
 | `--kd-path PATH` | auto-detect | Full path to `kd.exe`, used for kernel debugging. See [Symbols and CDB](#symbols-and-cdb). |
 | `--symbols-path PATH` | `_NT_SYMBOL_PATH` | Symbol search path used when opening a session. |
@@ -62,6 +64,67 @@ The endpoint is then `http://127.0.0.1:8000/mcp`. See
 !!! warning "The HTTP transport has no authentication"
     Anyone who can reach the port can drive `cdb.exe` on the host. Keep `--host 127.0.0.1`, or
     expose it only on a trusted network or behind an SSH tunnel or authenticating proxy.
+
+### DNS rebinding protection
+
+Binding to `127.0.0.1` keeps the port off the network, but it does not keep a *browser* away
+from it. A page the user visits can re-resolve its own hostname to `127.0.0.1` and then talk
+to this server from inside the browser; the port never had to be exposed. The client approval
+step that normally sits in front of a tool call is not involved on that path, because there
+is no MCP client in it.
+
+The transport therefore validates the `Host` header on every request and answers `421` to
+anything that is not on the allow-list. That is what stops a rebound name: the request
+arrives with `Host: attacker.example:8000`. `Origin` is validated too when the caller sends
+one, and a mismatch is answered with `403`; ordinary non-browser MCP clients send no `Origin`
+and are unaffected.
+
+The check is always on, and loopback is allow-listed for every bind, so the default
+`--host 127.0.0.1` needs no configuration. A specific bind address allow-lists itself as
+well.
+
+Binding every interface (`--host 0.0.0.0`) is protected too. That bind includes loopback, so
+a browser on this machine can still be rebound onto the port, and the loopback names stay
+allow-listed. Every other name a client uses cannot be derived from the bind, so the server
+warns at startup and you declare them:
+
+```bash
+mcp-windbg --transport streamable-http --host 0.0.0.0 --port 8000 \
+  --allowed-host debughost.corp.example:8000
+```
+
+`--allowed-host` and `--allowed-origin` are additions. They do not replace what the bind
+address derives, so loopback keeps working alongside the names you declare, and both options
+are repeatable. Run with `--verbose` to log the allow-list the server ends up with.
+
+#### Reaching the server on a different local port
+
+The allow-list holds whole authorities, so the port is part of the match. A client that
+reaches the server through an SSH tunnel or a container port mapping sends the *local* port
+in `Host`, not the port the server bound, and is answered `421`:
+
+```bash
+ssh -L 9000:localhost:8000 debughost.corp.example
+```
+
+The client now connects to `http://localhost:9000/mcp` and sends `Host: localhost:9000`. The
+server bound `:8000`, so `localhost:9000` is not on its allow-list. Declare the authority the
+client actually uses:
+
+```bash
+mcp-windbg --transport streamable-http --port 8000 --allowed-host localhost:9000
+```
+
+A trailing `:*` accepts the declared name on any port, which is the one to use when the
+forwarded port varies:
+
+```bash
+mcp-windbg --transport streamable-http --port 8000 --allowed-host "localhost:*"
+```
+
+A container port mapping such as `docker run -p 9000:8000` behaves the same way, for the same
+reason. A `421` whose body reads `Invalid Host header` is always this: the `Host` the client
+sent is not one the server was told to accept.
 
 ## Symbols and CDB
 

@@ -59,8 +59,8 @@ Windows matrix. Code that genuinely cannot be line-measured end-to-end is exclud
 
 - the `streamable-http` transport, which is hard-terminated on Windows teardown
   (no graceful stdin EOF), so the process cannot flush its coverage. The HTTP
-  scenario still verifies the transport behaviorally; the `serve_http` lines just
-  are not counted;
+  scenarios still verify the transport behaviorally, including its header
+  validation; the `serve_http` lines just are not counted;
 - the atexit session cleanup (runs after coverage stops);
 - debug-only output and low-level IO error handlers, and defensive guards the
   MCP layer already enforces before they could run.
@@ -86,6 +86,11 @@ server:                             # optional
   args: ["--timeout", "120"]        # extra CLI flags for the hosted server
 
 timeout: 180                        # optional per-scenario seconds (default 180)
+
+http_header_checks:                 # optional, streamable-http only
+  - name: a rebound hostname is rejected
+    host: attacker.example:8000
+    expect_status: 421
 
 steps:
   - call: open_windbg_dump          # a tool call
@@ -115,6 +120,7 @@ Resolved in every argument string (and in `server.args`):
 | `{kd}` | path to the discovered `kd.exe` (for `--kd-path`) |
 | `{kernel}` | the `-k` connection string from `MCP_WINDBG_KERNEL_CONNECTION` |
 | `{tmp_dir}` | an empty directory for this scenario, removed afterwards |
+| `{port}` | the port the streamable-http server bound (`http_header_checks` only) |
 
 ### Step kinds
 
@@ -132,6 +138,24 @@ All keys under `expect` are optional and combine with AND:
 - `isError` - expected error flag for a tool call (default `false`).
 - `contains` / `not_contains` - substrings that must / must not appear.
 - `regex` - patterns that must match (Python `re.search`).
+
+### Raw HTTP header checks
+
+`http_header_checks` drives the running server with chosen `Host` and `Origin`
+headers before the MCP session opens, and asserts the status code. It exists
+because the MCP client always sends a `Host` the server allow-lists, so only a
+raw request can show what happens to one it does not. This is how DNS rebinding
+protection is tested end to end.
+
+| Key | Meaning |
+| --- | --- |
+| `name` | label used in the assertion message |
+| `host` | the `Host` header to send; `{port}` resolves to the bound port |
+| `origin` | the `Origin` header to send; omit to send none |
+| `expect_status` | the HTTP status the server must answer (`421` for a rejected `Host`, `403` for a rejected `Origin`) |
+
+The request is a valid `initialize`, so a non-200 can only come from the
+security middleware and not from a malformed body. Ignored on `stdio`.
 
 ### Negative launch
 

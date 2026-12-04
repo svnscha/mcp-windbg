@@ -80,10 +80,17 @@ INITIALIZE = {
 }
 
 
+def _manager():
+    return server_module._http_session_manager(
+        server_module._create_server(),
+        server_module._build_security_settings("127.0.0.1", 8000),
+    )
+
+
 @pytest.mark.anyio
 async def test_initialize_is_answered_over_sse(monkeypatch):
     monkeypatch.setattr(server_module, "_sessions", {})
-    manager = server_module._http_session_manager(server_module._create_server())
+    manager = _manager()
     async with manager.run():
         status, headers, body = await _post(manager, INITIALIZE)
     assert status == 200
@@ -97,7 +104,7 @@ async def test_a_json_only_client_is_told_what_to_accept(monkeypatch):
     """The Streamable HTTP spec requires clients to accept both types. One that
     does not is refused with a reason, not with a hang or an empty answer."""
     monkeypatch.setattr(server_module, "_sessions", {})
-    manager = server_module._http_session_manager(server_module._create_server())
+    manager = _manager()
     async with manager.run():
         status, _, body = await _post(manager, INITIALIZE, accept=b"application/json")
     assert status == 406
