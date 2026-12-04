@@ -319,11 +319,12 @@ def _build_security_settings(
 
     A missing Origin is accepted by the SDK, so non-browser MCP clients are unaffected.
 
-    Protection is always on. Loopback is allow-listed for every bind, because every
-    bind can be reached over loopback: binding one interface does not stop a browser
-    on this machine, and a wildcard bind includes loopback outright. A specific bind
-    additionally allow-lists itself. Any other name a client uses cannot be derived
-    from the bind address, so --allowed-host and --allowed-origin add to the list.
+    Protection is always on. Loopback is allow-listed for a loopback bind and for a
+    wildcard bind, because a wildcard bind includes loopback and a browser on this
+    machine can still be rebound onto the port. A specific bind address allow-lists
+    itself; a specific non-loopback bind does not listen on loopback, so loopback is
+    not added there. Any other name a client uses cannot be derived from the bind
+    address, so --allowed-host and --allowed-origin add to the list.
 
     The allow-list holds whole authorities, so the port is part of the match. A caller
     that reaches the server on a different local port - through an SSH tunnel or a
@@ -429,7 +430,7 @@ async def serve_http(  # pragma: no cover - HTTP transport cannot flush coverage
 
 
 def _http_session_manager(
-    server: Server, security_settings: Optional[TransportSecuritySettings] = None
+    server: Server, security_settings: TransportSecuritySettings
 ) -> StreamableHTTPSessionManager:
     """The streamable-http session manager, answering tool calls over SSE.
 
@@ -442,6 +443,9 @@ def _http_session_manager(
     The SDK then requires every POST to accept both application/json and
     text/event-stream, as the Streamable HTTP spec asks of clients. A client
     that accepts only application/json gets 406.
+
+    security_settings is required: the SDK switches Host and Origin validation
+    off when it is omitted, which leaves the transport open to DNS rebinding.
     """
     return StreamableHTTPSessionManager(app=server, json_response=False, security_settings=security_settings)
 
