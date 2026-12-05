@@ -24,6 +24,7 @@ The `mcp-windbg` entry point is equivalent, if its scripts directory is on your 
 | `--init-command COMMAND` | `MCP_WINDBG_INIT_COMMANDS` | Debugger command to run on every new session, before triage. Repeatable. See [Init commands](#init-commands). |
 | `--kernel-init-command COMMAND` | `MCP_WINDBG_KERNEL_INIT_COMMANDS` | Like `--init-command`, but only for kernel targets. Repeatable. See [Init commands](#init-commands). |
 | `--log-dir DIR` | off | Log every session's debugger output to `DIR`. See [Debugger log](#debugger-log). |
+| `--restrict-commands` | off | Refuse commands that reach past the target, and network paths. See [Restricted commands](#restricted-commands). |
 | `--filter-script PATH` | none | Python script with tool-text hooks. See [Filter script hooks](#filter-script-hooks). |
 | `--timeout SECONDS` | `60` | Baseline command/connect timeout; a floor for the per-tool defaults. |
 | `--verbose` | off | Verbose logging to stderr. |
@@ -144,6 +145,36 @@ sent is not one the server was told to accept.
 Per-call symbol paths are also available on the `open_*` tools, see
 [`open_cdb_dump`](tools.md#open_cdb_dump), [`open_cdb_remote`](tools.md#open_cdb_remote), and
 [`open_kd_dump`](tools.md#open_kd_dump).
+
+## Restricted commands
+
+Everything the target prints, including text stored in a dump, reaches the model, and the model
+picks the next command. A crafted dump can try to talk it into running a command that acts on
+your machine rather than the target. `--restrict-commands` refuses those commands in
+`run_cdb_command` and `run_kd_command`:
+
+| Refused | Why |
+| --- | --- |
+| `.shell`, `.create`, `.attach`, `.dbgdbg`, `.server`, `.remote`, `.netuse` | Run processes or open listeners on the host. |
+| `.load`, `.loadby`, `.setdll`, `.cordll -lp`, `.scriptload`, `.scriptrun`, `!<path>.<command>` | Load code into the debugger. |
+| `.writemem`, `.dump`, `.dumpcab`, `.logopen`, `.logappend`, `.write_cmd_hist`, `.kdfiles`, `.send_file`, `.settings` | Write or send files, or change debugger settings. |
+| `.readmem`, `lsf`, `.cmdtree`, `.nvload`, `.dml_start` | Open a file at a chosen path, which can be a network share. |
+| `.opendump`, `.ocommand`, `$<` and the other script-file commands | Open other targets or run commands from elsewhere. |
+| `.sympath`, `.symfix`, `.srcpath`, `.exepath`, `.extpath` (and the `fix`/`l` variants) with any argument | Point the debugger at network locations. |
+| `as`, `aS`, `$u0` to `$u9`, `.foreach`, and `dx` expressions naming `ExecuteCommand`, `FileSystem` or `Utility` | Can build a refused command out of harmless pieces. |
+| `!for_each_module`, `!for_each_function`, `!for_each_local` and the rest of the `!for_each_*` family, `!ext.` form included | Substitute names read from the target, such as an image name, into the command before it runs, so a crafted dump can supply the command. |
+
+It also refuses network locations, meaning UNC paths and URLs, in `dump_path`, `list_dumps`'
+`directory_path`, and per-call `symbols_path`. Opening one sends your Windows credentials to that
+server. Configure symbol servers with `--symbols-path` or `_NT_SYMBOL_PATH` instead. For the same
+reason it refuses a `connection_string` that opens a named pipe on another machine:
+`npipe:server=<host>` or `spipe:` for `open_cdb_remote`, and `com:pipe,port=\\<host>\pipe\...` for
+`open_kd_session`. `tcp:` remotes, KDNET `net:` targets and pipes on this machine are allowed.
+
+A refused token is refused wherever it appears in the command, even in a quoted breakpoint
+command or behind a thread prefix with no space after it, such as `~0e.shell`. Your own `--init-command` list is not restricted, so load extensions there. This is a
+deny-list, not a sandbox: it narrows what a prompt injection can reach, but review what the model
+runs on a dump you do not trust.
 
 ## Init commands
 
