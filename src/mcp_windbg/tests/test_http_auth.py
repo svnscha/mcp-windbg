@@ -12,9 +12,12 @@ import re
 import anyio
 import pytest
 
+from mcp.server.transport_security import TransportSecuritySettings
+
 from mcp_windbg import server as server_module
 from mcp_windbg.http_auth import (
     BearerTokenMiddleware,
+    HostOriginMiddleware,
     check_http_exposure,
     is_loopback_host,
     resolve_auth_token,
@@ -37,7 +40,7 @@ def anyio_backend():
     return "asyncio"
 
 
-async def _post(app, host="127.0.0.1:8000", authorization=None):
+async def _post(app, host="127.0.0.1:8000", authorization=None, origin=None):
     headers = [
         (b"host", host.encode()),
         (b"content-type", b"application/json"),
@@ -45,6 +48,8 @@ async def _post(app, host="127.0.0.1:8000", authorization=None):
     ]
     if authorization:
         headers.append((b"authorization", authorization.encode()))
+    if origin:
+        headers.append((b"origin", origin.encode()))
     body = json.dumps(INITIALIZE).encode()
     scope = {
         "type": "http",
@@ -129,13 +134,50 @@ async def test_other_authorization_forms_are_refused(authorization):
     assert await _status(auth_token="s3cret", authorization=authorization) == 401
 
 
+# Host and Origin are checked ahead of the token, on every request: a valid
+# token never exempts a request from either, and a missing or wrong one does
+# not get a disallowed Host answered 401 instead of 421.
 @pytest.mark.anyio
-async def test_the_token_does_not_replace_host_validation(monkeypatch):
-    """The token check sits in front of the transport's Host check, not in its place."""
+@pytest.mark.parametrize("authorization", [None, "Bearer wrong", "Bearer s3cret"])
+async def test_a_forbidden_host_is_refused_whatever_the_token(monkeypatch, authorization):
     monkeypatch.setattr(server_module, "_sessions", {})
     assert await _status(
-        auth_token="s3cret", authorization="Bearer s3cret", host="attacker.example:8000"
+        auth_token="s3cret", authorization=authorization, host="attacker.example:8000"
     ) == 421
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("authorization", [None, "Bearer wrong", "Bearer s3cret"])
+async def test_a_forbidden_origin_is_refused_whatever_the_token(monkeypatch, authorization):
+    monkeypatch.setattr(server_module, "_sessions", {})
+    assert await _status(
+        auth_token="s3cret", authorization=authorization, origin="http://attacker.example"
+    ) == 403
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("authorization, expected", [
+    (None, 401), ("Bearer wrong", 401), ("Bearer s3cret", 200),
+])
+async def test_an_allowed_host_and_origin_then_go_to_the_token_check(monkeypatch, authorization, expected):
+    monkeypatch.setattr(server_module, "_sessions", {})
+    assert await _status(
+        auth_token="s3cret", authorization=authorization, origin="http://127.0.0.1:8000"
+    ) == expected
+
+
+@pytest.mark.anyio
+async def test_without_a_token_host_and_origin_are_still_checked(monkeypatch):
+    monkeypatch.setattr(server_module, "_sessions", {})
+    assert await _status(host="attacker.example:8000") == 421
+    assert await _status(origin="http://attacker.example") == 403
+
+
+def test_the_host_check_cannot_be_switched_off():
+    with pytest.raises(ValueError):
+        HostOriginMiddleware(
+            lambda *a: None, TransportSecuritySettings(enable_dns_rebinding_protection=False)
+        )
 
 
 @pytest.mark.anyio
@@ -199,5 +241,5 @@ def test_auth_token_is_resolved_without_stray_whitespace(cli, env, expected):
 
 
 @pytest.mark.parametrize("kind", ["cdb", "kd"])
-def test_session_ids_carry_128_random_bits(kind):
+def test_session_ids_are_a_full_uuid4(kind):
     assert re.fullmatch(rf"{kind}-[0-9a-f]{{32}}", server_module._new_session_id(kind))

@@ -13,7 +13,7 @@ from .cdb_session import CDBSession
 from .debug_session import DEFAULT_WAIT_FOR_BREAK_TIMEOUT, MAX_RETAINED_LINE_CHARS, DebuggerError
 from .kd_session import KDSession
 from .filter_script import FilterScript, load_filter_script
-from .http_auth import BearerTokenMiddleware
+from .http_auth import BearerTokenMiddleware, HostOriginMiddleware
 from .server_api import (
     ListDumps,
     OpenCdbDump,
@@ -86,7 +86,7 @@ _sessions: Dict[str, dict] = {}
 
 
 def _new_session_id(kind: str) -> str:
-    # The full 128 random bits: over HTTP every client shares this registry, so
+    # A full UUIDv4, 122 random bits: over HTTP every client shares this registry, so
     # a session id is the only thing keeping one client out of another's session.
     return f"{kind}-{uuid.uuid4().hex}"
 
@@ -437,8 +437,10 @@ def _http_session_manager(
 def _http_app(session_manager: StreamableHTTPSessionManager, auth_token: Optional[str] = None):
     """The ASGI app serve_http runs: the session manager mounted at /mcp.
 
-    The bearer token check wraps the endpoint when a token is configured, so an
-    unauthenticated request is answered 401 before it reaches the transport.
+    Host and Origin are checked first, on every request, with the session
+    manager's own settings. The bearer token check comes next when a token is
+    configured, so an unauthenticated request with an allowed Host is answered
+    401 before it reaches the transport, and one with a disallowed Host 421.
     Starlette's debug mode stays off, --verbose included: its error page returns
     the stack trace to the client.
     """
@@ -452,7 +454,8 @@ def _http_app(session_manager: StreamableHTTPSessionManager, auth_token: Optiona
 
     endpoint = handle_streamable_http
     if auth_token:
-        endpoint = BearerTokenMiddleware(handle_streamable_http, auth_token)
+        endpoint = BearerTokenMiddleware(endpoint, auth_token)
+    endpoint = HostOriginMiddleware(endpoint, session_manager.security_settings)
 
     @asynccontextmanager
     async def lifespan(app: Starlette):
@@ -886,7 +889,7 @@ def _create_server(
             ))
         # The id names the file, so it must be one this server could have
         # issued, never a path.
-        # 8 hex digits is the form 1.6.0 issued; a --log-dir kept across the
+        # 8 hex digits is the form 1.6.0 and 1.7.0 issued; a --log-dir kept across the
         # upgrade still holds logs named that way.
         if not re.fullmatch(r"(cdb|kd)-(?:[0-9a-f]{32}|[0-9a-f]{8})", args.session_id):
             raise MCPError(INVALID_PARAMS, f"Not a session_id: {args.session_id!r}")

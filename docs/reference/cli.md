@@ -80,8 +80,9 @@ mcp-windbg --transport streamable-http --host 0.0.0.0 --port 8000 --allowed-host
 ```
 
 The token is sent in clear text over plain HTTP. Across an untrusted network, use an SSH tunnel
-or a TLS reverse proxy. The token is checked before the `Host` and `Origin` validation below,
-and does not replace it.
+or a TLS reverse proxy. The `Host` and `Origin` validation below runs first, on every request:
+a disallowed `Host` is answered `421` and a disallowed `Origin` `403` whatever the token, and
+a valid token never exempts a request from either check.
 
 ### DNS rebinding protection
 
