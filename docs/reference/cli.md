@@ -24,6 +24,7 @@ The `mcp-windbg` entry point is equivalent, if its scripts directory is on your 
 | `--init-command COMMAND` | `MCP_WINDBG_INIT_COMMANDS` | Debugger command to run on every new session, before triage. Repeatable. See [Init commands](#init-commands). |
 | `--kernel-init-command COMMAND` | `MCP_WINDBG_KERNEL_INIT_COMMANDS` | Like `--init-command`, but only for kernel targets. Repeatable. See [Init commands](#init-commands). |
 | `--log-dir DIR` | off | Log every session's debugger output to `DIR`. See [Debugger log](#debugger-log). |
+| `--max-output-lines N` | `MCP_WINDBG_MAX_OUTPUT_LINES`, or `2000` | Lines of output one command may return; `0` for no line cap. See [Output limit](#output-limit). |
 | `--filter-script PATH` | none | Python script with tool-text hooks. See [Filter script hooks](#filter-script-hooks). |
 | `--timeout SECONDS` | `60` | Baseline command/connect timeout; a floor for the per-tool defaults. |
 | `--verbose` | off | Verbose logging to stderr. |
@@ -197,6 +198,29 @@ Get-Content C:\DebugLogs\cdb-1a2b3c4d.log -Wait -Tail 50
 The files are raw debugger output: a [filter script](#filter-script-hooks) does not apply to
 them, only to what `read_debugger_log` returns. A log stops at 64 MiB, and the server never
 deletes one, so clean the folder up yourself.
+
+## Output limit
+
+A command's output is cut at 2000 lines, and the result then ends with
+`... output truncated at 2000 lines ...`. That stops a runaway command from growing without
+limit, but some commands print more than that on purpose: `lm kv` on a kernel dump prints a block
+per loaded module and runs to several thousand lines. Use `--max-output-lines` to raise the limit:
+
+```json
+"args": ["--max-output-lines", "10000"]
+```
+
+Without `--max-output-lines`, the server reads `MCP_WINDBG_MAX_OUTPUT_LINES` from its environment:
+
+```json
+"env": {
+  "MCP_WINDBG_MAX_OUTPUT_LINES": "10000"
+}
+```
+
+`0` removes the line limit. A single line is still cut at 16384 characters either way. Both
+limits also hold on a multibyte code page, where output is read from a Unicode log. The
+server refuses to start on a value that is not a whole number, 0 or more.
 
 ## Filter script hooks
 

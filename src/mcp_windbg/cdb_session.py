@@ -69,6 +69,7 @@ class CDBSession(DebuggerSession):
         additional_args: Optional[List[str]] = None,
         auto_dump_dir_symbols: bool = True,
         session_log_path: Optional[str] = None,
+        max_output_lines: Optional[int] = None,
     ):
         """Start a user-mode session.
 
@@ -82,6 +83,7 @@ class CDBSession(DebuggerSession):
             additional_args: Extra cdb.exe arguments.
             auto_dump_dir_symbols: Prepend the dump's directory to the symbol path.
             session_log_path: File to append every debugger output line to.
+            max_output_lines: Lines one command may retain; 0 for no line cap.
 
         Raises:
             CDBError: cdb.exe not found or failed to start / initialize.
@@ -131,6 +133,7 @@ class CDBSession(DebuggerSession):
             timeout=timeout,
             verbose=verbose,
             session_log_path=session_log_path,
+            max_output_lines=max_output_lines,
         )
 
     def _on_output_line(self, line: str) -> None:
