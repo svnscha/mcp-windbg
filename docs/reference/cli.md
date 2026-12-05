@@ -17,6 +17,8 @@ The `mcp-windbg` entry point is equivalent, if its scripts directory is on your 
 | `--port PORT` | `8000` | Port to bind for the HTTP transport. |
 | `--allowed-host HOST:PORT` | adds to `--host` | Extra `Host` header value the HTTP transport accepts, added to what the bind address derives. Repeatable. A trailing `:*` accepts the name on any port. See [DNS rebinding protection](#dns-rebinding-protection). |
 | `--allowed-origin ORIGIN` | adds to `--host` | Extra browser `Origin` the HTTP transport accepts, e.g. `https://app.example.com`. Repeatable. |
+| `--auth-token TOKEN` | `MCP_WINDBG_AUTH_TOKEN` | Bearer token HTTP clients must send. See [Authentication](#authentication). |
+| `--allow-unauthenticated` | off | Allow a non-loopback `--host` without a token. See [Authentication](#authentication). |
 | `--cdb-path PATH` | auto-detect | Full path to `cdb.exe`. See [Symbols and CDB](#symbols-and-cdb). |
 | `--kd-path PATH` | auto-detect | Full path to `kd.exe`, used for kernel debugging. See [Symbols and CDB](#symbols-and-cdb). |
 | `--symbols-path PATH` | `_NT_SYMBOL_PATH` | Symbol search path used when opening a session. |
@@ -61,9 +63,26 @@ The endpoint is then `http://127.0.0.1:8000/mcp`. See
 [Client configuration](clients.md#http-transport) for the matching client snippet and
 [Debug from another machine](../scenarios/http-service.md) for the full workflow.
 
-!!! warning "The HTTP transport has no authentication"
-    Anyone who can reach the port can drive `cdb.exe` on the host. Keep `--host 127.0.0.1`, or
-    expose it only on a trusted network or behind an SSH tunnel or authenticating proxy.
+### Authentication
+
+Anyone who can send requests to the endpoint can drive `cdb.exe` on the host. The default
+`--host 127.0.0.1` keeps the port off the network and needs no token. Beyond that:
+
+- **Bearer token.** With `MCP_WINDBG_AUTH_TOKEN` (or `--auth-token`) set, every request must send
+  `Authorization: Bearer <token>`; anything else is answered `401`. Prefer the environment
+  variable, because other users can read command-line arguments from the process list.
+- **No unauthenticated exposure.** The server refuses to bind a non-loopback `--host` without a
+  token, unless you pass `--allow-unauthenticated` for a network you trust.
+
+```powershell
+$env:MCP_WINDBG_AUTH_TOKEN = "<a long random string>"
+mcp-windbg --transport streamable-http --host 0.0.0.0 --port 8000 --allowed-host debughost.corp.example:8000
+```
+
+The token is sent in clear text over plain HTTP. Across an untrusted network, use an SSH tunnel
+or a TLS reverse proxy. The `Host` and `Origin` validation below runs first, on every request:
+a disallowed `Host` is answered `421` and a disallowed `Origin` `403` whatever the token, and
+a valid token never exempts a request from either check.
 
 ### DNS rebinding protection
 
@@ -191,7 +210,7 @@ the model reads it back with [`read_debugger_log`](tools.md#read_debugger_log). 
 session yourself while it runs:
 
 ```powershell
-Get-Content C:\DebugLogs\cdb-1a2b3c4d.log -Wait -Tail 50
+Get-Content C:\DebugLogs\cdb-1a2b3c4d5e6f47a8b9c0d1e2f3a4b5c6.log -Wait -Tail 50
 ```
 
 The files are raw debugger output: a [filter script](#filter-script-hooks) does not apply to

@@ -1,5 +1,6 @@
 import os
 
+from .http_auth import AUTH_TOKEN_ENV, check_http_exposure, resolve_auth_token
 from .server import serve, serve_http
 
 INIT_COMMANDS_ENV = "MCP_WINDBG_INIT_COMMANDS"
@@ -68,6 +69,12 @@ def main():
              "e.g. https://app.example.com. Adds to what the bind address derives. "
              "Non-browser clients send no Origin and are unaffected.",
     )
+    parser.add_argument("--auth-token", type=str,
+                        help="Require 'Authorization: Bearer <token>' on HTTP requests. Prefer the "
+                             f"{AUTH_TOKEN_ENV} environment variable, which other users cannot see "
+                             "in the process list")
+    parser.add_argument("--allow-unauthenticated", action="store_true",
+                        help="Allow binding a non-loopback --host without an auth token")
 
     args = parser.parse_args()
 
@@ -103,6 +110,8 @@ def main():
             log_dir=args.log_dir,
         ))
     else:  # pragma: no cover - HTTP transport is verified behaviorally (http_transport.yaml), not line-counted
+        auth_token = resolve_auth_token(args.auth_token)
+        check_http_exposure(args.host, auth_token, args.allow_unauthenticated)
         asyncio.run(serve_http(
             host=args.host,
             port=args.port,
@@ -118,6 +127,7 @@ def main():
             log_dir=args.log_dir,
             allowed_hosts=args.allowed_hosts,
             allowed_origins=args.allowed_origins,
+            auth_token=auth_token,
         ))
 
 

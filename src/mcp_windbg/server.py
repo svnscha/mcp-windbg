@@ -2,7 +2,6 @@ import os
 import functools
 import re
 from collections import deque
-import traceback
 import glob
 import winreg
 import logging
@@ -14,6 +13,7 @@ from .cdb_session import CDBSession
 from .debug_session import DEFAULT_WAIT_FOR_BREAK_TIMEOUT, MAX_RETAINED_LINE_CHARS, DebuggerError
 from .kd_session import KDSession
 from .filter_script import FilterScript, load_filter_script
+from .http_auth import BearerTokenMiddleware, HostOriginMiddleware
 from .server_api import (
     ListDumps,
     OpenCdbDump,
@@ -86,7 +86,9 @@ _sessions: Dict[str, dict] = {}
 
 
 def _new_session_id(kind: str) -> str:
-    return f"{kind}-{uuid.uuid4().hex[:8]}"
+    # A full UUIDv4, 122 random bits: over HTTP every client shares this registry, so
+    # a session id is the only thing keeping one client out of another's session.
+    return f"{kind}-{uuid.uuid4().hex}"
 
 
 def _register_session(
@@ -383,11 +385,9 @@ async def serve_http(  # pragma: no cover - HTTP transport cannot flush coverage
     log_dir: Optional[str] = None,
     allowed_hosts: Optional[List[str]] = None,
     allowed_origins: Optional[List[str]] = None,
+    auth_token: Optional[str] = None,
 ) -> None:
     """Run the WinDbg MCP server with Streamable HTTP transport."""
-    from starlette.applications import Starlette
-    from starlette.routing import Mount
-    from starlette.types import Receive, Scope, Send
     import uvicorn
 
     content_filter = load_filter_script(filter_script) if filter_script else None
@@ -402,23 +402,7 @@ async def serve_http(  # pragma: no cover - HTTP transport cannot flush coverage
         ", ".join(security_settings.allowed_hosts),
     )
     session_manager = _http_session_manager(server, security_settings)
-
-    # ASGI handler for streamable HTTP connections
-    async def handle_streamable_http(scope: Scope, receive: Receive, send: Send) -> None:
-        await session_manager.handle_request(scope, receive, send)
-
-    @asynccontextmanager
-    async def lifespan(app: Starlette):
-        async with session_manager.run():
-            yield
-
-    app = Starlette(
-        debug=verbose,
-        routes=[
-            Mount("/mcp", app=handle_streamable_http),
-        ],
-        lifespan=lifespan,
-    )
+    app = _http_app(session_manager, auth_token)
 
     logger.info(f"Starting MCP WinDbg server with streamable-http transport on {host}:{port}")
     print(f"MCP WinDbg server running on http://{host}:{port}")
@@ -448,6 +432,42 @@ def _http_session_manager(
     off when it is omitted, which leaves the transport open to DNS rebinding.
     """
     return StreamableHTTPSessionManager(app=server, json_response=False, security_settings=security_settings)
+
+
+def _http_app(session_manager: StreamableHTTPSessionManager, auth_token: Optional[str] = None):
+    """The ASGI app serve_http runs: the session manager mounted at /mcp.
+
+    Host and Origin are checked first, on every request, with the session
+    manager's own settings. The bearer token check comes next when a token is
+    configured, so an unauthenticated request with an allowed Host is answered
+    401 before it reaches the transport, and one with a disallowed Host 421.
+    Starlette's debug mode stays off, --verbose included: its error page returns
+    the stack trace to the client.
+    """
+    from starlette.applications import Starlette
+    from starlette.routing import Mount
+    from starlette.types import Receive, Scope, Send
+
+    # ASGI handler for streamable HTTP connections
+    async def handle_streamable_http(scope: Scope, receive: Receive, send: Send) -> None:
+        await session_manager.handle_request(scope, receive, send)
+
+    endpoint = handle_streamable_http
+    if auth_token:
+        endpoint = BearerTokenMiddleware(endpoint, auth_token)
+    endpoint = HostOriginMiddleware(endpoint, session_manager.security_settings)
+
+    @asynccontextmanager
+    async def lifespan(app: Starlette):
+        async with session_manager.run():
+            yield
+
+    return Starlette(
+        routes=[
+            Mount("/mcp", app=endpoint),
+        ],
+        lifespan=lifespan,
+    )
 
 
 def _create_server(
@@ -658,8 +678,10 @@ def _create_server(
             # stack trace would repeat it (partial output included) a second time.
             raise MCPError(INTERNAL_ERROR, f"Error executing tool {name}: {e}")
         except Exception as e:
-            traceback_str = traceback.format_exc()
-            raise MCPError(INTERNAL_ERROR, f"Error executing tool {name}: {str(e)}\n{traceback_str}")
+            # The stack trace goes to the server log, not to the caller: it names
+            # source paths and internals, which a remote HTTP client has no need for.
+            logger.exception("Unexpected error executing tool %s", name)
+            raise MCPError(INTERNAL_ERROR, f"Error executing tool {name}: {e}")
 
     # -- Tool handlers --------------------------------------------------------
 
@@ -867,7 +889,9 @@ def _create_server(
             ))
         # The id names the file, so it must be one this server could have
         # issued, never a path.
-        if not re.fullmatch(r"(cdb|kd)-[0-9a-f]{8}", args.session_id):
+        # 8 hex digits is the form 1.6.0 and 1.7.0 issued; a --log-dir kept across the
+        # upgrade still holds logs named that way.
+        if not re.fullmatch(r"(cdb|kd)-(?:[0-9a-f]{32}|[0-9a-f]{8})", args.session_id):
             raise MCPError(INVALID_PARAMS, f"Not a session_id: {args.session_id!r}")
         path = _session_log_path(args.session_id)
         if not os.path.isfile(path):
