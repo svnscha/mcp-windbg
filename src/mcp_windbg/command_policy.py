@@ -17,9 +17,10 @@ This is defense in depth, not a sandbox. The debugger command language is large
 and the checks are a deny-list over the command text. They deliberately err on
 the side of refusing: a blocked token is refused wherever it appears, including
 inside quotes and breakpoint command strings, and the features that could build
-a blocked command out of harmless pieces (aliases, ``.foreach``, the ``dx``
-command-execution and file-system objects) are refused as a whole. Commands the
-server operator configures (``--init-command``) are trusted and never checked.
+a blocked command out of harmless pieces (aliases, ``.foreach``, the
+``!for_each_*`` extension loops, the ``dx`` command-execution and file-system
+objects) are refused as a whole. Commands the server operator configures
+(``--init-command``) are trusted and never checked.
 """
 
 from __future__ import annotations
@@ -44,6 +45,13 @@ class CommandPolicyError(ValueError):
 # command separator, or inside the brackets and quotes that nest commands
 # (``.if (...) { ... }``, ``bp addr "..."``, ``~*e ...``).
 _START = r"(?:^|(?<=[\s;{}()\"'`]))"
+
+# ~<thread>e<command> runs <command> on a thread, and cdb needs no space after
+# the e: in ~0e.shell the command starts after a letter, which _START does not
+# match. The thread is ., #, *, a number, [expression] or ~[thread id]. A
+# number is matched as any run of letters and digits, so every e in it is also
+# tried as the execute verb: that may refuse more than cdb would run, never less.
+_THREAD_SPEC = re.compile(r"~\s*(?:[.#*]|~?\s*\[[^\]]*\]|[0-9a-z`']+)?\s*", re.IGNORECASE)
 
 # Meta-commands refused outright: they run processes or open listeners on the
 # debugging host, load code into the debugger, write files, open other targets,
@@ -131,6 +139,15 @@ _RULES = (
         "aliases can assemble a blocked command at run time",
     ),
     (
+        # !for_each_module, !for_each_function, !for_each_local and the others,
+        # also as !ext.for_each_*, substitute names read from the target (an
+        # image name, a symbol name) into the command text before it is parsed,
+        # so a crafted dump supplies the command: an image named
+        # "C:\x; .shell calc; .echo x.dll" turns .echo @#ImageName into .shell.
+        re.compile(r"!(?:\w+\.)?for_each_\w*", re.IGNORECASE),
+        "it substitutes names read from the target into the command it runs",
+    ),
+    (
         # dx Debugger.Utility.Control.ExecuteCommand("...") runs a command built
         # from a string expression; Debugger.Utility.FileSystem writes files. The
         # names are refused on their own, since dx can hold Debugger.Utility in a
@@ -141,8 +158,30 @@ _RULES = (
 )
 
 
+def _thread_command_starts(command: str):
+    """Offsets just after each e that can end a ``~<thread>e`` prefix."""
+    for tilde in re.finditer("~", command):
+        spec_end = _THREAD_SPEC.match(command, tilde.start()).end()
+        for i in range(tilde.start(), min(spec_end + 1, len(command))):
+            if command[i] in "eE":
+                yield i + 1
+
+
+def _readings(command: str):
+    """*command*, then *command* with a space after each possible thread
+    prefix, so a command glued to its ``~<thread>e`` is seen as starting there."""
+    yield command
+    for offset in _thread_command_starts(command):
+        yield command[:offset] + " " + command[offset:]
+
+
 def check_command(command: str) -> None:
     """Raise :class:`CommandPolicyError` if restricted mode refuses *command*."""
+    for reading in _readings(command):
+        _check_reading(reading)
+
+
+def _check_reading(command: str) -> None:
     for pattern, reason in _RULES:
         match = pattern.search(command)
         if match:

@@ -78,6 +78,33 @@ BLOCKED = [
     # Aliases defined behind a prefix that runs a command.
     "~0e aS x .she",
     "!for_each_module as x y",
+    # A command glued to its ~<thread>e prefix, with no space before it.
+    "~0e.shell cmd /c echo policy-bypass",
+    "~0E.shell calc",
+    "~*e.shell calc",
+    "~.e.shell calc",
+    "~#e.load C:\\evil.dll",
+    "~12e.loadby sos clr",
+    "~[@$tid]e.shell calc",
+    "~~[1a4]e.shell calc",
+    "~0 e.shell calc",
+    "~1ee.shell calc",
+    "~0e!C:\\evil\\ext.cmd",
+    "~0e!\\\\attacker\\share\\ext.cmd",
+    "~0eas x .she",
+    "~0e$$<C:\\script.txt",
+    "~0e~1e.shell calc",
+    "kb;~0e.shell calc",
+    "bp kernel32!CreateFileW \"~0e.shell calc\"",
+    ".if (1) {~0e.shell calc}",
+    # Extension loops that substitute target metadata into the command.
+    "!for_each_module .echo @#ImageName",
+    "!ext.for_each_module .echo @#ImageName",
+    "!EXT.FOR_EACH_MODULE .echo @#ModuleName",
+    "!for_each_function -m:nt -p:* -c:.echo @#SymbolName",
+    "!for_each_local .echo @#Local",
+    "!for_each_frame kb",
+    "~0e!for_each_module .echo @#ImageName",
     # The dx objects reached through a variable.
     "dx @$u = Debugger.Utility",
     "dx @$u.FileSystem.CreateFile(\"C:\\\\x\")",
@@ -118,6 +145,15 @@ ALLOWED = [
     ".sympath;kb",
     "lsa @rip",
     "dx Debugger.Sessions",
+    # Thread prefixes running ordinary commands.
+    "~0e kb",
+    "~*e !clrstack",
+    "~0ek",
+    "~*ekb",
+    "~[@$tid]e r",
+    "~0s",
+    "~~[1a4]s",
+    "~1e .echo areas",
 ]
 
 
@@ -291,6 +327,29 @@ async def test_restricted_server_refuses_network_paths(make_handler, tool, argum
     handler = make_handler(restrict_commands=True)
     with pytest.raises(MCPError, match="--restrict-commands"):
         await _call(handler, tool, arguments)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("command", [
+    "!for_each_module .echo @#ImageName",
+    "!ext.for_each_module .echo @#ImageName",
+])
+async def test_module_metadata_never_reaches_a_command(make_handler, command):
+    """The image name comes from the dump, and the debugger substitutes it into
+    the command text before parsing it. A dump whose module is named like this
+    one turns the harmless .echo into .shell, so the loop never reaches the
+    debugger, whatever the modules are called."""
+    crafted_image = "C:\\x; .shell calc; .echo x.dll"
+    expanded = command.split(" ", 1)[1].replace("@#ImageName", crafted_image)
+    with pytest.raises(CommandPolicyError):
+        check_command(expanded)  # what the debugger would run per module
+
+    handler = make_handler(restrict_commands=True)
+    session_id = await _open_dump(handler)
+    sent = list(_RecordingSession.last.commands)
+    with pytest.raises(MCPError, match="--restrict-commands"):
+        await _call(handler, "run_cdb_command", {"session_id": session_id, "command": command})
+    assert _RecordingSession.last.commands == sent
 
 
 @pytest.mark.anyio

@@ -162,6 +162,7 @@ your machine rather than the target. `--restrict-commands` refuses those command
 | `.opendump`, `.ocommand`, `$<` and the other script-file commands | Open other targets or run commands from elsewhere. |
 | `.sympath`, `.symfix`, `.srcpath`, `.exepath`, `.extpath` (and the `fix`/`l` variants) with any argument | Point the debugger at network locations. |
 | `as`, `aS`, `$u0` to `$u9`, `.foreach`, and `dx` expressions naming `ExecuteCommand`, `FileSystem` or `Utility` | Can build a refused command out of harmless pieces. |
+| `!for_each_module`, `!for_each_function`, `!for_each_local` and the rest of the `!for_each_*` family, `!ext.` form included | Substitute names read from the target, such as an image name, into the command before it runs, so a crafted dump can supply the command. |
 
 It also refuses network locations, meaning UNC paths and URLs, in `dump_path`, `list_dumps`'
 `directory_path`, and per-call `symbols_path`. Opening one sends your Windows credentials to that
@@ -171,7 +172,7 @@ reason it refuses a `connection_string` that opens a named pipe on another machi
 `open_kd_session`. `tcp:` remotes, KDNET `net:` targets and pipes on this machine are allowed.
 
 A refused token is refused wherever it appears in the command, even in a quoted breakpoint
-command. Your own `--init-command` list is not restricted, so load extensions there. This is a
+command or behind a thread prefix with no space after it, such as `~0e.shell`. Your own `--init-command` list is not restricted, so load extensions there. This is a
 deny-list, not a sandbox: it narrows what a prompt injection can reach, but review what the model
 runs on a dump you do not trust.
 

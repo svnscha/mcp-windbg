@@ -5,6 +5,17 @@ All notable changes to the MCP Server for WinDbg Crash Analysis project will be 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `--restrict-commands` refuses debugger commands that reach past the target (`.shell`,
+  `.create`, `.load`, `.writemem`, `.server`, script files, aliases, `!for_each_*` loops, and
+  similar, also behind a `~<thread>e` prefix with no space after it), network
+  paths in tool arguments, and connection strings that open a named pipe on another machine,
+  as a guard against instructions planted in a dump. Off by default; `--init-command` is not
+  restricted. It is a deny-list over the command text, not a sandbox.
+
 ## [1.7.0] - 2026-12-04
 
 ### Security
@@ -56,11 +67,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `--restrict-commands` refuses debugger commands that reach past the target (`.shell`,
-  `.create`, `.load`, `.writemem`, `.server`, script files, aliases, and similar), network
-  paths in tool arguments, and connection strings that open a named pipe on another machine,
-  as a guard against instructions planted in a dump. Off by default; `--init-command` is not
-  restricted. It is a deny-list over the command text, not a sandbox.
 - `--allowed-host` and `--allowed-origin` declare extra `Host` and `Origin` values the
   streamable-http transport accepts, both repeatable. They add to what the bind address
   derives rather than replacing it. A trailing `:*` on `--allowed-host` accepts the
