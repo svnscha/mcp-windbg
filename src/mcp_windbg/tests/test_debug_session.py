@@ -152,6 +152,8 @@ class _FakeProc:
             # retention bound can be exercised deterministically.
             for i in range(int(line.split()[1])):
                 self._out.put(f"flood line {i}")
+                if logging:
+                    self._log_write(f"flood line {i}\r\n")
         elif line in ("q", "\x02"):
             # quit / detach: the real process exits, ending the reader loop
             self._alive = False
@@ -1148,6 +1150,40 @@ def test_a_line_cap_of_zero_still_bounds_a_single_line(make_session):
     long_lines = [line for line in output if line.startswith("x")]
     assert "line truncated" in long_lines[0]
     assert len(long_lines[0]) < debug_session.MAX_RETAINED_LINE_CHARS + 200
+
+
+@pytest.mark.parametrize("max_output_lines", [2500, 0])
+def test_the_line_cap_holds_on_the_unicode_log_path(make_session, monkeypatch, max_output_lines):
+    """On a multibyte code page the reply comes from the Unicode log, not the
+    capped pipe buffer, so the cap has to be applied there as well."""
+    monkeypatch.setattr(debug_session, "_acp_is_multibyte", lambda: True)
+    session, _ = make_session(max_output_lines=max_output_lines)
+    assert session._log_active is True
+
+    assert len(session.send_command(".flood 2500", timeout=20)) == 2500
+    output = session.send_command(".flood 2600", timeout=20)
+
+    if max_output_lines:
+        assert len(output) == 2501
+        assert output[-2] == "flood line 2499"
+        assert output[-1] == "... output truncated at 2500 lines ..."
+    else:
+        assert len(output) == 2600
+        assert output[-1] == "flood line 2599"
+    # Still in step: the next reply is its own command's.
+    assert session.send_command("r rip") == ["OUT:r rip"]
+
+
+def test_the_unicode_log_path_bounds_a_single_line(make_session, monkeypatch):
+    monkeypatch.setattr(debug_session, "_acp_is_multibyte", lambda: True)
+    session, proc = make_session(max_output_lines=0)
+    long_line = "x" * (debug_session.MAX_RETAINED_LINE_CHARS + 1000)
+
+    output = session.send_command(long_line, timeout=20)
+
+    assert len(output) == 1
+    assert output[0].endswith("line truncated at 16384 characters ...")
+    assert len(output[0]) < debug_session.MAX_RETAINED_LINE_CHARS + 200
 
 
 def test_a_single_enormous_line_is_bounded(make_session):

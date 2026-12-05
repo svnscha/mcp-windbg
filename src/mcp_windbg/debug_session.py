@@ -279,6 +279,25 @@ def _extract_log_output(segment: str) -> List[str]:
     return kept
 
 
+def _bound_output(lines: List[str], max_lines: int) -> List[str]:
+    """*lines* held to the same bounds the reader applies to pipe output.
+
+    The Unicode log path returns the log's own lines rather than the reader's
+    capped buffer, so without this --max-output-lines and the per-line limit
+    would not hold on a multibyte code page. ``max_lines`` 0 is no line cap.
+    """
+    bounded = [
+        line[:MAX_RETAINED_LINE_CHARS]
+        + f" ... line truncated at {MAX_RETAINED_LINE_CHARS} characters ..."
+        if len(line) > MAX_RETAINED_LINE_CHARS
+        else line
+        for line in (lines if not max_lines else lines[: max_lines + 1])
+    ]
+    if max_lines and len(bounded) > max_lines:
+        bounded[max_lines:] = [f"... output truncated at {max_lines} lines ..."]
+    return bounded
+
+
 class DebuggerSession:
     """A debugger subprocess plus the marker protocol used to drive it.
 
@@ -880,7 +899,7 @@ class DebuggerSession:
             # has not caught up (it always should, the marker just landed).
             logged = self._read_log_segment(marker)
             if logged is not None:
-                return logged
+                return _bound_output(logged, self.max_output_lines)
         return pipe_output
 
     # -- Unicode log content channel --------------------------------------

@@ -218,7 +218,8 @@ Without `--max-output-lines`, the server reads `MCP_WINDBG_MAX_OUTPUT_LINES` fro
 }
 ```
 
-`0` removes the line limit. A single line is still cut at 16384 characters either way. The
+`0` removes the line limit. A single line is still cut at 16384 characters either way. Both
+limits also hold on a multibyte code page, where output is read from a Unicode log. The
 server refuses to start on a value that is not a whole number, 0 or more.
 
 ## Filter script hooks
