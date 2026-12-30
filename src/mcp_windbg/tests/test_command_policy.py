@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import random
+import re
+import time
+
 import pytest
 from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolRequestParams
 
+from mcp_windbg import command_policy
 from mcp_windbg import server as server_module
 from mcp_windbg.command_policy import (
     CommandPolicyError,
@@ -166,6 +171,107 @@ def test_blocked_commands_are_refused(command):
 @pytest.mark.parametrize("command", ALLOWED)
 def test_ordinary_analysis_commands_are_allowed(command):
     check_command(command)
+
+
+# A thread prefix with the command glued to it is read with a break after every
+# possible e at once (_readings). The old reading per offset made a long run of
+# e's quadratic, and the check runs on the event loop every session shares.
+LONG = 200_000
+
+
+@pytest.mark.parametrize("command, refused", [
+    ("~" + "e" * LONG + ".shell calc", True),
+    ("~0" + "e" * LONG + " kb", False),
+    ("~0" + "E" * LONG + "!C:\\evil\\ext.cmd", True),
+    ("~e" * LONG + ".shell calc", True),
+    ("~e" * LONG + "k", False),
+    ("~[" * LONG + "e kb", False),
+    ("~~[" * LONG + "]e.shell calc", True),
+    ("~[e" * LONG + "]e kb", False),
+    ("~e!" * LONG + "k", False),
+    # Rules whose token runs to the end of a segment: every start used to scan it.
+    ('!"' * LONG + "!C:\\evil.cmd", True),
+    ("!(" * LONG, False),
+    (".cordll " * LONG + "-lp C:\\evil", True),
+    (".cordll " * LONG, False),
+], ids=["e-run-shell", "e-run-kb", "E-run-ext-path", "many-prefixes-shell", "many-prefixes-k",
+        "unclosed-brackets", "nested-brackets-shell", "bracketed-e-run-kb", "many-prefixes-bang",
+        "quoted-bangs-ext-path", "bracketed-bangs", "cordll-run-lp", "cordll-run"])
+def test_long_commands_are_checked_in_linear_time(command, refused):
+    started = time.perf_counter()
+    if refused:
+        with pytest.raises(CommandPolicyError, match="--restrict-commands"):
+            check_command(command)
+    else:
+        check_command(command)
+    # Linear work on a few hundred thousand characters takes well under a
+    # second; the per-offset readings took hours on the first of these.
+    assert time.perf_counter() - started < 5
+
+
+def test_the_second_reading_keeps_a_path_after_a_later_prefix_whole():
+    # The second offset falls inside the extension path; a space there would
+    # cut it before the "/" the extension-path rule needs.
+    with pytest.raises(CommandPolicyError, match="extension from a path"):
+        check_command("~0e!x~e/y.dll")
+
+
+def _per_offset_readings(command):
+    """The readings before #177's review: one per thread-prefix offset."""
+    yield command
+    for offset in command_policy._thread_command_starts(command):
+        yield command[:offset] + " " + command[offset:]
+
+
+def _refused(readings):
+    try:
+        for reading in readings:
+            command_policy._check_reading(reading)
+    except CommandPolicyError:
+        return True
+    return False
+
+
+def test_one_combined_reading_refuses_whatever_a_reading_per_offset_refused():
+    # Outside a ~[...] expression a break lands only after an e of a thread
+    # spec, so it never splits a command another offset exposed. Inside the
+    # brackets cdb evaluates an expression and runs no command, so they are
+    # left out of the alphabet here.
+    rng = random.Random(177)
+    alphabet = ["~", "e", "E", "0", "*", ".", "#", " ", ";", "!", "/", "x",
+                ".shell", ".load", "as ", "lsf", "$<", "!C:\\x"]
+    for _ in range(20_000):
+        command = "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 12)))
+        if _refused(_per_offset_readings(command)):
+            assert _refused(command_policy._readings(command)), command
+
+
+@pytest.mark.parametrize("pattern, reason_prefix", [
+    (re.compile(command_policy._START + r"![^\s;]*[\\/:]"), "it loads a debugger extension from a path"),
+    (re.compile(command_policy._START + r"\.cordll\b[^;\n]*-lp\b", re.IGNORECASE),
+     "loading a CLR debugging DLL"),
+], ids=["extension-path", "cordll-lp"])
+def test_first_start_rules_refuse_what_the_single_pattern_refused(pattern, reason_prefix):
+    rule = next(r for r, reason in command_policy._RULES if reason.startswith(reason_prefix))
+    rng = random.Random(255)
+    alphabet = ["!", '"', "(", " ", ";", "\n", "/", "\\", ":", "x", ".cordll", ".CORDLL", "-lp",
+                "-lpx", "e", "~"]
+    for _ in range(20_000):
+        command = "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 10)))
+        assert (pattern.search(command) is None) == (rule.search(command) is None), command
+
+
+def test_thread_spec_scanner_matches_the_pattern():
+    rng = random.Random(170)
+    alphabet = "~eE0aZ`'*.#[] \t\n;!\u0130\u0131\u017f\u212a\u00e9\u3000\x1c"
+    for _ in range(20_000):
+        command = "~" + "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 12)))
+        next_close = [-1] * (len(command) + 1)
+        for i in range(len(command) - 1, -1, -1):
+            next_close[i] = i if command[i] == "]" else next_close[i + 1]
+        for tilde in (i for i, c in enumerate(command) if c == "~"):
+            assert command_policy._thread_spec_end(command, tilde, next_close) == \
+                command_policy._THREAD_SPEC.match(command, tilde).end(), (command, tilde)
 
 
 @pytest.mark.parametrize("path", [

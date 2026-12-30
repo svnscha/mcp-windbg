@@ -96,6 +96,40 @@ _PATH_META = (
     "exepath", "extpath",
 )
 
+class _FirstStartRule:
+    r"""A rule whose token runs on to the end of a segment, searched in linear time.
+
+    As one pattern (``![^\s;]*[\\/:]``, ``\.cordll\b[^;\n]*-lp\b``) every
+    possible start scans to the end of its segment, so ``!"!"!"...`` or
+    ``.cordll .cordll ...`` took seconds for 20,000 characters, on the event
+    loop. Every later start in a segment sees a subset of what the first one
+    sees, so only the first start of each segment is tried.
+    """
+
+    def __init__(self, segment: str, start: str, rest: str, flags: int = 0) -> None:
+        self._segment = re.compile(segment, flags)
+        self._start = re.compile(start, flags)
+        self._rest = re.compile(rest, flags)
+
+    def search(self, command: str) -> Optional["_Token"]:
+        for segment in self._segment.finditer(command):
+            # Sliced, so _START's ^ holds at the segment's first character,
+            # which a separator or the start of the command precedes.
+            text = segment.group(0)
+            start = self._start.search(text)
+            if start and (rest := self._rest.match(text, start.end())):
+                return _Token(text[start.start():rest.end()])
+        return None
+
+
+class _Token:
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    def group(self, index: int = 0) -> str:
+        return self._text
+
+
 _RULES = (
     (
         re.compile(_START + r"\.(?:" + "|".join(_BLOCKED_META) + r")(?![\w])", re.IGNORECASE),
@@ -109,7 +143,12 @@ _RULES = (
     ),
     (
         # .cordll -lp <path> loads the CLR debugging DLL from a chosen directory.
-        re.compile(_START + r"\.cordll\b[^;\n]*-lp\b", re.IGNORECASE),
+        _FirstStartRule(
+            segment=r"[^;\n]+",
+            start=_START + r"\.cordll\b",
+            rest=r"[^;\n]*-lp\b",
+            flags=re.IGNORECASE,
+        ),
         "loading a CLR debugging DLL from a path loads code into the debugger",
     ),
     (
@@ -124,7 +163,7 @@ _RULES = (
     ),
     (
         # !C:\path\ext.cmd or !\\server\share\ext.cmd loads an extension by path.
-        re.compile(_START + r"![^\s;]*[\\/:]"),
+        _FirstStartRule(segment=r"[^\s;]+", start=_START + r"!", rest=r"[^\\/:]*[\\/:]"),
         "it loads a debugger extension from a path",
     ),
     (
@@ -158,21 +197,92 @@ _RULES = (
 )
 
 
-def _thread_command_starts(command: str):
-    """Offsets just after each e that can end a ``~<thread>e`` prefix."""
+# The characters _THREAD_SPEC's thread-number branch takes: [0-9a-z`'] under
+# IGNORECASE, which for a str pattern also matches four non-ASCII letters
+# (U+0130, U+0131, U+017F, U+212A). Kept equal so the scanner below reads a
+# thread spec exactly as the pattern does (test_thread_spec_scanner_matches_the_pattern).
+_THREAD_NUMBER_CHARS = frozenset(
+    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ`'\u0130\u0131\u017f\u212a"
+)
+
+
+def _skip_space(command: str, i: int) -> int:
+    while i < len(command) and command[i].isspace():
+        i += 1
+    return i
+
+
+def _thread_spec_end(command: str, tilde: int, next_close) -> int:
+    """Where _THREAD_SPEC, matched at *tilde*, ends; the scan, without the regex.
+
+    The pattern's ``[...]`` branch scans to the next ``]``, so matching it at
+    every ``~`` of ``~[~[~[...`` is quadratic. *next_close* gives the next ``]``
+    at or after each offset, computed once per command.
+    """
+    i = _skip_space(command, tilde + 1)
+    if i < len(command) and command[i] in ".#*":
+        return _skip_space(command, i + 1)
+    j = i + 1 if i < len(command) and command[i] == "~" else i
+    for start in ((j, i) if j != i else (i,)):
+        k = _skip_space(command, start)
+        if k < len(command) and command[k] == "[":
+            close = next_close[k + 1] if k + 1 < len(command) else -1
+            if close != -1:
+                return _skip_space(command, close + 1)
+    k = i
+    while k < len(command) and command[k] in _THREAD_NUMBER_CHARS:
+        k += 1
+    return _skip_space(command, k)
+
+
+def _thread_command_starts(command: str) -> list:
+    """Offsets just after each e that can end a ``~<thread>e`` prefix, in order.
+
+    Linear in the length of the command: the spans of the thread specs are
+    merged, so a character is looked at once however many specs cover it.
+    """
+    if "~" not in command:
+        return []
+    next_close = [-1] * (len(command) + 1)
+    for i in range(len(command) - 1, -1, -1):
+        next_close[i] = i if command[i] == "]" else next_close[i + 1]
+    starts = []
+    scanned = 0
     for tilde in re.finditer("~", command):
-        spec_end = _THREAD_SPEC.match(command, tilde.start()).end()
-        for i in range(tilde.start(), min(spec_end + 1, len(command))):
+        spec_end = _thread_spec_end(command, tilde.start(), next_close)
+        for i in range(max(tilde.start(), scanned), min(spec_end + 1, len(command))):
             if command[i] in "eE":
-                yield i + 1
+                starts.append(i + 1)
+        scanned = max(scanned, spec_end + 1)
+    return starts
+
+
+# Inserted after each possible thread prefix in the second reading. Any
+# character _START looks behind for would expose the command that follows; a
+# "(" also keeps a token whole that a space would split: in ~0e!x~e/y.dll the
+# second offset falls inside the !x~e/y path, which a space would cut before the
+# "/" the extension-path rule needs.
+_PREFIX_BREAK = "("
 
 
 def _readings(command: str):
-    """*command*, then *command* with a space after each possible thread
-    prefix, so a command glued to its ``~<thread>e`` is seen as starting there."""
+    """*command*, then *command* with a break after every possible thread
+    prefix at once, so a command glued to its ``~<thread>e`` is seen as
+    starting there.
+
+    One extra reading, not one per offset: a reading per offset made a long
+    ``~eeee...`` quadratic, on the event loop that every session shares.
+    """
     yield command
-    for offset in _thread_command_starts(command):
-        yield command[:offset] + " " + command[offset:]
+    offsets = _thread_command_starts(command)
+    if offsets:
+        pieces = []
+        previous = 0
+        for offset in offsets:
+            pieces.append(command[previous:offset])
+            previous = offset
+        pieces.append(command[previous:])
+        yield _PREFIX_BREAK.join(pieces)
 
 
 def check_command(command: str) -> None:
