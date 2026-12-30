@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kernel dump; `0` means no line cap. The per-line limit of 16384 characters is
   unchanged. Both limits also hold on a multibyte code page, where output is read
   from the Unicode log (#170).
+- `--restrict-commands` refuses debugger commands that reach past the target (`.shell`,
+  `.create`, `.load`, `.writemem`, `.server`, script files, aliases, `!for_each_*` loops, and
+  similar, also behind a `~<thread>e` prefix with no space after it), network
+  paths in tool arguments, and connection strings that open a named pipe on another machine,
+  as a guard against instructions planted in a dump. Off by default; `--init-command` is not
+  restricted. It is a deny-list over the command text, not a sandbox.
 
 ## [1.7.0] - 2026-12-04
 

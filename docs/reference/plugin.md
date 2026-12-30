@@ -117,6 +117,9 @@ client shell's value may differ, especially over HTTP.
 For custom `--cdb-path`, `--kd-path`, `--filter-script`, or timeout settings,
 [register the server directly](clients.md#registering-the-server-directly) and add
 either optional plugin. Edits to the installed uvx bundle are overwritten on update.
+A direct registration is also where you turn on
+[restricted commands](cli.md#restricted-commands), by adding `--restrict-commands` to its
+`args`.
 
 ## Upgrade from bundled skills and agent
 

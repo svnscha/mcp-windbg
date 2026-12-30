@@ -60,6 +60,11 @@ def main():
     parser.add_argument("--log-dir", type=str, metavar="DIR",
                         help="Write every line each debugger session prints to DIR/<session_id>.log, "
                              "unfiltered, for read_debugger_log. Off by default")
+    parser.add_argument("--restrict-commands", action="store_true",
+                        help="Refuse debugger commands that reach past the target - .shell, .load, "
+                             ".writemem, .server, script files, aliases and similar - and network "
+                             "paths in tool arguments. Guards against instructions planted in a "
+                             "dump. --init-command is not restricted")
     parser.add_argument("--max-output-lines", metavar="N",
                         help="Lines of output one command may return before the rest is cut with "
                              "a notice; 0 for no line cap. Defaults to "
@@ -127,6 +132,7 @@ def main():
             init_commands=init_commands,
             kernel_init_commands=kernel_init_commands,
             log_dir=args.log_dir,
+            restrict_commands=args.restrict_commands,
             max_output_lines=max_output_lines,
         ))
     else:  # pragma: no cover - HTTP transport is verified behaviorally (http_transport.yaml), not line-counted
@@ -143,6 +149,7 @@ def main():
             init_commands=init_commands,
             kernel_init_commands=kernel_init_commands,
             log_dir=args.log_dir,
+            restrict_commands=args.restrict_commands,
             allowed_hosts=args.allowed_hosts,
             allowed_origins=args.allowed_origins,
             max_output_lines=max_output_lines,

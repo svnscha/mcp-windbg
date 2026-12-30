@@ -159,6 +159,7 @@ src/mcp_windbg/
   __main__.py        module entry point
   server.py          MCP server: session lifecycle + call_tool dispatch
   server_api.py      Tool param models + list_tools + packaged prompt handlers
+  command_policy.py  --restrict-commands deny-list for commands and paths
   cdb_session.py     CDBSession: spawns cdb.exe, sends commands, reads output
   filter_script.py   --filter-script loader and tool content hooks
   prompts/           prompt templates (dump-triage.prompt.md)
