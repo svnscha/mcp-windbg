@@ -219,7 +219,9 @@ def _open_dump(factory):
 def test_dump_launches_kd_with_dash_z_and_dump_dir_symbols(launch):
     factory, _, launched = launch
     session = _open_dump(factory)
-    assert launched[0] == [_FAKE_KD, "-z", _FAKE_DUMP, "-y", r"C:\fake\dumps"]
+    # The symbol path is derived with os.path, so it is C:\fake\dumps only on Windows.
+    dump_dir = os.path.dirname(os.path.abspath(_FAKE_DUMP))
+    assert launched[0] == [_FAKE_KD, "-z", _FAKE_DUMP, "-y", dump_dir]
     session.shutdown()
 
 

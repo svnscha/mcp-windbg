@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged. Both limits also hold on a multibyte code page, where output is read
   from the Unicode log (#170).
 
+### Fixed
+
+- `winreg` is imported only where it exists, so the server module and the hermetic
+  tests import on Linux and macOS. `test_kd_session.py`'s symbol-path assertion is
+  derived with `os.path` instead of hard-coding a Windows path.
+
 ## [1.7.0] - 2026-12-04
 
 ### Security
