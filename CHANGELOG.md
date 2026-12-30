@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kernel dump; `0` means no line cap. The per-line limit of 16384 characters is
   unchanged. Both limits also hold on a multibyte code page, where output is read
   from the Unicode log (#170).
+- `--max-output-chars N`, or `MCP_WINDBG_MAX_OUTPUT_CHARS`, cuts a command's output at N
+  characters with a notice, so a server that raises or lifts the line cap still bounds a
+  reply's size. Off (`0`) by default. It holds on the Unicode-log path too.
 
 ## [1.7.0] - 2026-12-04
 

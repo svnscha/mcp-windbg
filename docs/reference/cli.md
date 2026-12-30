@@ -25,6 +25,7 @@ The `mcp-windbg` entry point is equivalent, if its scripts directory is on your 
 | `--kernel-init-command COMMAND` | `MCP_WINDBG_KERNEL_INIT_COMMANDS` | Like `--init-command`, but only for kernel targets. Repeatable. See [Init commands](#init-commands). |
 | `--log-dir DIR` | off | Log every session's debugger output to `DIR`. See [Debugger log](#debugger-log). |
 | `--max-output-lines N` | `MCP_WINDBG_MAX_OUTPUT_LINES`, or `2000` | Lines of output one command may return; `0` for no line cap. See [Output limit](#output-limit). |
+| `--max-output-chars N` | `MCP_WINDBG_MAX_OUTPUT_CHARS`, or `0` | Characters of output one command may return; `0` for no cap. See [Output limit](#output-limit). |
 | `--filter-script PATH` | none | Python script with tool-text hooks. See [Filter script hooks](#filter-script-hooks). |
 | `--timeout SECONDS` | `60` | Baseline command/connect timeout; a floor for the per-tool defaults. |
 | `--verbose` | off | Verbose logging to stderr. |
@@ -221,6 +222,17 @@ Without `--max-output-lines`, the server reads `MCP_WINDBG_MAX_OUTPUT_LINES` fro
 `0` removes the line limit. A single line is still cut at 16384 characters either way. Both
 limits also hold on a multibyte code page, where output is read from a Unicode log. The
 server refuses to start on a value that is not a whole number, 0 or more.
+
+A higher line limit, or none, also lifts the bound on a reply's size. `--max-output-chars`
+(or `MCP_WINDBG_MAX_OUTPUT_CHARS`) bounds it in characters instead, line breaks not counted,
+and ends the result with `... output truncated at N characters ...`. It is off (`0`) by
+default. To keep every line of `lm kv` but no reply over 16 MiB:
+
+```json
+"args": ["--max-output-lines", "200000", "--max-output-chars", "16777216"]
+```
+
+Whichever limit is reached first cuts the output.
 
 ## Filter script hooks
 
