@@ -4,11 +4,15 @@ import re
 from collections import deque
 import traceback
 import glob
-import winreg
 import logging
 import uuid
 from typing import Dict, List, Optional
 from contextlib import ExitStack, asynccontextmanager
+
+try:
+    import winreg
+except ImportError:  # not Windows: no registry, so the tests can import the module
+    winreg = None
 
 from .cdb_session import CDBSession
 from .debug_session import DEFAULT_WAIT_FOR_BREAK_TIMEOUT, MAX_RETAINED_LINE_CHARS, DebuggerError
@@ -160,17 +164,18 @@ def _close_session(session_id: str, kind: str, resume: Optional[bool] = None) ->
 
 def get_local_dumps_path() -> Optional[str]:
     """Get the local dumps path from the Windows registry."""
-    try:
-        with winreg.OpenKey(
-            winreg.HKEY_LOCAL_MACHINE,
-            r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
-        ) as key:
-            dump_folder, _ = winreg.QueryValueEx(key, "DumpFolder")
-            if os.path.exists(dump_folder) and os.path.isdir(dump_folder):
-                return dump_folder
-    except (OSError, WindowsError):
-        # Registry key might not exist or other issues
-        pass
+    if winreg is not None:
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
+            ) as key:
+                dump_folder, _ = winreg.QueryValueEx(key, "DumpFolder")
+                if os.path.exists(dump_folder) and os.path.isdir(dump_folder):
+                    return dump_folder
+        except OSError:
+            # Registry key might not exist or other issues
+            pass
 
     # Default Windows dump location
     default_path = os.path.join(os.environ.get("LOCALAPPDATA", ""), "CrashDumps")
