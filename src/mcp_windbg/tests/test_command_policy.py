@@ -194,9 +194,14 @@ LONG = 200_000
     ("!(" * LONG, False),
     (".cordll " * LONG + "-lp C:\\evil", True),
     (".cordll " * LONG, False),
+    # A thread spec skips the whitespace after its ``]``: once per command, not once per ``~``.
+    ("~[" * 20_000 + "]" + " " * 40_000 + "k", False),
+    ("~[" * 20_000 + "]" + " " * 40_000 + "e.shell calc", True),
+    ("~" + " " * LONG + "~" + " " * LONG + "k", False),
 ], ids=["e-run-shell", "e-run-kb", "E-run-ext-path", "many-prefixes-shell", "many-prefixes-k",
         "unclosed-brackets", "nested-brackets-shell", "bracketed-e-run-kb", "many-prefixes-bang",
-        "quoted-bangs-ext-path", "bracketed-bangs", "cordll-run-lp", "cordll-run"])
+        "quoted-bangs-ext-path", "bracketed-bangs", "cordll-run-lp", "cordll-run",
+        "bracket-then-spaces", "bracket-then-spaces-shell", "tilde-spaces"])
 def test_long_commands_are_checked_in_linear_time(command, refused):
     started = time.perf_counter()
     if refused:
@@ -267,10 +272,12 @@ def test_thread_spec_scanner_matches_the_pattern():
     for _ in range(20_000):
         command = "~" + "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 12)))
         next_close = [-1] * (len(command) + 1)
+        next_space = [len(command)] * (len(command) + 1)
         for i in range(len(command) - 1, -1, -1):
             next_close[i] = i if command[i] == "]" else next_close[i + 1]
+            next_space[i] = next_space[i + 1] if command[i].isspace() else i
         for tilde in (i for i, c in enumerate(command) if c == "~"):
-            assert command_policy._thread_spec_end(command, tilde, next_close) == \
+            assert command_policy._thread_spec_end(command, tilde, next_close, next_space) == \
                 command_policy._THREAD_SPEC.match(command, tilde).end(), (command, tilde)
 
 

@@ -212,27 +212,29 @@ def _skip_space(command: str, i: int) -> int:
     return i
 
 
-def _thread_spec_end(command: str, tilde: int, next_close) -> int:
+def _thread_spec_end(command: str, tilde: int, next_close, next_space) -> int:
     """Where _THREAD_SPEC, matched at *tilde*, ends; the scan, without the regex.
 
     The pattern's ``[...]`` branch scans to the next ``]``, so matching it at
     every ``~`` of ``~[~[~[...`` is quadratic. *next_close* gives the next ``]``
-    at or after each offset, computed once per command.
+    at or after each offset, and *next_space* the next character that is not
+    whitespace (the end of the command if none), both computed once per command:
+    skipping the same run of whitespace at every ``~`` is quadratic as well.
     """
-    i = _skip_space(command, tilde + 1)
+    i = next_space[tilde + 1]
     if i < len(command) and command[i] in ".#*":
-        return _skip_space(command, i + 1)
+        return next_space[i + 1]
     j = i + 1 if i < len(command) and command[i] == "~" else i
     for start in ((j, i) if j != i else (i,)):
-        k = _skip_space(command, start)
+        k = next_space[start]
         if k < len(command) and command[k] == "[":
             close = next_close[k + 1] if k + 1 < len(command) else -1
             if close != -1:
-                return _skip_space(command, close + 1)
+                return next_space[close + 1]
     k = i
     while k < len(command) and command[k] in _THREAD_NUMBER_CHARS:
         k += 1
-    return _skip_space(command, k)
+    return next_space[k]
 
 
 def _thread_command_starts(command: str) -> list:
@@ -244,12 +246,14 @@ def _thread_command_starts(command: str) -> list:
     if "~" not in command:
         return []
     next_close = [-1] * (len(command) + 1)
+    next_space = [len(command)] * (len(command) + 1)
     for i in range(len(command) - 1, -1, -1):
         next_close[i] = i if command[i] == "]" else next_close[i + 1]
+        next_space[i] = next_space[i + 1] if command[i].isspace() else i
     starts = []
     scanned = 0
     for tilde in re.finditer("~", command):
-        spec_end = _thread_spec_end(command, tilde.start(), next_close)
+        spec_end = _thread_spec_end(command, tilde.start(), next_close, next_space)
         for i in range(max(tilde.start(), scanned), min(spec_end + 1, len(command))):
             if command[i] in "eE":
                 starts.append(i + 1)
