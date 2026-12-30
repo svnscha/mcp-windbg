@@ -445,10 +445,14 @@ def _http_app(session_manager: StreamableHTTPSessionManager, auth_token: Optiona
     manager's own settings. The bearer token check comes next when a token is
     configured, so an unauthenticated request with an allowed Host is answered
     401 before it reaches the transport, and one with a disallowed Host 421.
+    Both run as app middleware, in front of the router: Mount("/mcp") only
+    matches /mcp/..., and the router answers /mcp (the documented endpoint)
+    with a 307 to /mcp/, which a check inside the mount would never see.
     Starlette's debug mode stays off, --verbose included: its error page returns
     the stack trace to the client.
     """
     from starlette.applications import Starlette
+    from starlette.middleware import Middleware
     from starlette.routing import Mount
     from starlette.types import Receive, Scope, Send
 
@@ -456,10 +460,10 @@ def _http_app(session_manager: StreamableHTTPSessionManager, auth_token: Optiona
     async def handle_streamable_http(scope: Scope, receive: Receive, send: Send) -> None:
         await session_manager.handle_request(scope, receive, send)
 
-    endpoint = handle_streamable_http
+    # The first entry is the outermost: Host and Origin before the token.
+    middleware = [Middleware(HostOriginMiddleware, settings=session_manager.security_settings)]
     if auth_token:
-        endpoint = BearerTokenMiddleware(endpoint, auth_token)
-    endpoint = HostOriginMiddleware(endpoint, session_manager.security_settings)
+        middleware.append(Middleware(BearerTokenMiddleware, token=auth_token))
 
     @asynccontextmanager
     async def lifespan(app: Starlette):
@@ -468,8 +472,9 @@ def _http_app(session_manager: StreamableHTTPSessionManager, auth_token: Optiona
 
     return Starlette(
         routes=[
-            Mount("/mcp", app=endpoint),
+            Mount("/mcp", app=handle_streamable_http),
         ],
+        middleware=middleware,
         lifespan=lifespan,
     )
 

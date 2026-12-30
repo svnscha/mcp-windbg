@@ -40,7 +40,7 @@ def anyio_backend():
     return "asyncio"
 
 
-async def _post(app, host="127.0.0.1:8000", authorization=None, origin=None):
+async def _post(app, host="127.0.0.1:8000", authorization=None, origin=None, path="/mcp/"):
     headers = [
         (b"host", host.encode()),
         (b"content-type", b"application/json"),
@@ -57,8 +57,8 @@ async def _post(app, host="127.0.0.1:8000", authorization=None, origin=None):
         "http_version": "1.1",
         "method": "POST",
         "scheme": "http",
-        "path": "/mcp/",
-        "raw_path": b"/mcp/",
+        "path": path,
+        "raw_path": path.encode(),
         "root_path": "",
         "query_string": b"",
         "headers": headers,
@@ -171,6 +171,44 @@ async def test_without_a_token_host_and_origin_are_still_checked(monkeypatch):
     monkeypatch.setattr(server_module, "_sessions", {})
     assert await _status(host="attacker.example:8000") == 421
     assert await _status(origin="http://attacker.example") == 403
+
+
+# /mcp is the endpoint serve_http prints and the docs name. The router answers it
+# with a 307 to /mcp/, so the checks must run before the router does: a
+# forbidden Host or a missing token is refused, never redirected.
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", ["/mcp", "/mcp/"])
+@pytest.mark.parametrize("request_kwargs, expected", [
+    ({"host": "attacker.example:8000", "authorization": "Bearer s3cret"}, 421),
+    ({"origin": "http://attacker.example", "authorization": "Bearer s3cret"}, 403),
+    ({}, 401),
+    ({"authorization": "Bearer wrong"}, 401),
+])
+async def test_checks_run_before_the_trailing_slash_redirect(monkeypatch, path, request_kwargs, expected):
+    monkeypatch.setattr(server_module, "_sessions", {})
+    assert await _status(auth_token="s3cret", path=path, **request_kwargs) == expected
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", ["/mcp", "/mcp/"])
+async def test_without_a_token_a_forbidden_host_is_refused_at_either_path(monkeypatch, path):
+    monkeypatch.setattr(server_module, "_sessions", {})
+    assert await _status(host="attacker.example:8000", path=path) == 421
+
+
+@pytest.mark.anyio
+async def test_an_authorized_request_to_mcp_is_redirected_to_the_mount(monkeypatch):
+    monkeypatch.setattr(server_module, "_sessions", {})
+    served = await _with_app(auth_token="s3cret", authorization="Bearer s3cret", path="/mcp")
+    assert served["code"] == 307
+    assert served["headers"]["location"].endswith("/mcp/")
+
+
+@pytest.mark.anyio
+async def test_any_other_path_needs_the_token_too(monkeypatch):
+    monkeypatch.setattr(server_module, "_sessions", {})
+    assert await _status(auth_token="s3cret", path="/elsewhere") == 401
+    assert await _status(auth_token="s3cret", authorization="Bearer s3cret", path="/elsewhere") == 404
 
 
 def test_the_host_check_cannot_be_switched_off():
