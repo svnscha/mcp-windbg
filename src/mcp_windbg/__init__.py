@@ -1,10 +1,12 @@
 import os
 
+from .debug_session import MAX_RETAINED_LINES
 from .http_auth import AUTH_TOKEN_ENV, check_http_exposure, resolve_auth_token
 from .server import serve, serve_http
 
 INIT_COMMANDS_ENV = "MCP_WINDBG_INIT_COMMANDS"
 KERNEL_INIT_COMMANDS_ENV = "MCP_WINDBG_KERNEL_INIT_COMMANDS"
+MAX_OUTPUT_LINES_ENV = "MCP_WINDBG_MAX_OUTPUT_LINES"
 
 
 def _resolve_init_commands(cli_commands, env_name=INIT_COMMANDS_ENV, environ=os.environ):
@@ -13,6 +15,22 @@ def _resolve_init_commands(cli_commands, env_name=INIT_COMMANDS_ENV, environ=os.
         return cli_commands
     lines = environ.get(env_name, "").splitlines()
     return [line.strip() for line in lines if line.strip()]
+
+
+def _resolve_max_output_lines(cli_value, environ=os.environ):
+    """The CLI flag wins; otherwise the environment variable; otherwise the default."""
+    source, value = "--max-output-lines", cli_value
+    if value is None:
+        source, value = MAX_OUTPUT_LINES_ENV, environ.get(MAX_OUTPUT_LINES_ENV, "").strip() or None
+    if value is None:
+        return MAX_RETAINED_LINES
+    try:
+        count = int(value)
+    except ValueError:
+        count = -1
+    if count < 0:
+        raise ValueError(f"{source} must be a whole number, 0 or more, not {value!r}")
+    return count
 
 
 def main():
@@ -43,6 +61,10 @@ def main():
     parser.add_argument("--log-dir", type=str, metavar="DIR",
                         help="Write every line each debugger session prints to DIR/<session_id>.log, "
                              "unfiltered, for read_debugger_log. Off by default")
+    parser.add_argument("--max-output-lines", metavar="N",
+                        help="Lines of output one command may return before the rest is cut with "
+                             "a notice; 0 for no line cap. Defaults to "
+                             f"{MAX_OUTPUT_LINES_ENV}, or {MAX_RETAINED_LINES}")
 
     # Transport options
     parser.add_argument(
@@ -95,6 +117,10 @@ def main():
     auto_dump_dir_symbols = not args.no_dump_dir_symbols
     init_commands = _resolve_init_commands(args.init_command)
     kernel_init_commands = _resolve_init_commands(args.kernel_init_command, KERNEL_INIT_COMMANDS_ENV)
+    try:
+        max_output_lines = _resolve_max_output_lines(args.max_output_lines)
+    except ValueError as e:
+        parser.error(str(e))
 
     if args.transport == "stdio":
         asyncio.run(serve(
@@ -108,6 +134,7 @@ def main():
             init_commands=init_commands,
             kernel_init_commands=kernel_init_commands,
             log_dir=args.log_dir,
+            max_output_lines=max_output_lines,
         ))
     else:  # pragma: no cover - HTTP transport is verified behaviorally (http_transport.yaml), not line-counted
         auth_token = resolve_auth_token(args.auth_token)
@@ -128,6 +155,7 @@ def main():
             allowed_hosts=args.allowed_hosts,
             allowed_origins=args.allowed_origins,
             auth_token=auth_token,
+            max_output_lines=max_output_lines,
         ))
 
 
