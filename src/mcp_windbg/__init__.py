@@ -1,11 +1,12 @@
 import os
 
-from .debug_session import MAX_RETAINED_LINES
+from .debug_session import MAX_RETAINED_CHARS, MAX_RETAINED_LINES
 from .server import serve, serve_http
 
 INIT_COMMANDS_ENV = "MCP_WINDBG_INIT_COMMANDS"
 KERNEL_INIT_COMMANDS_ENV = "MCP_WINDBG_KERNEL_INIT_COMMANDS"
 MAX_OUTPUT_LINES_ENV = "MCP_WINDBG_MAX_OUTPUT_LINES"
+MAX_OUTPUT_CHARS_ENV = "MCP_WINDBG_MAX_OUTPUT_CHARS"
 
 
 def _resolve_init_commands(cli_commands, env_name=INIT_COMMANDS_ENV, environ=os.environ):
@@ -16,13 +17,13 @@ def _resolve_init_commands(cli_commands, env_name=INIT_COMMANDS_ENV, environ=os.
     return [line.strip() for line in lines if line.strip()]
 
 
-def _resolve_max_output_lines(cli_value, environ=os.environ):
+def _resolve_count(cli_value, flag, env_name, default, environ=os.environ):
     """The CLI flag wins; otherwise the environment variable; otherwise the default."""
-    source, value = "--max-output-lines", cli_value
+    source, value = flag, cli_value
     if value is None:
-        source, value = MAX_OUTPUT_LINES_ENV, environ.get(MAX_OUTPUT_LINES_ENV, "").strip() or None
+        source, value = env_name, environ.get(env_name, "").strip() or None
     if value is None:
-        return MAX_RETAINED_LINES
+        return default
     try:
         count = int(value)
     except ValueError:
@@ -30,6 +31,14 @@ def _resolve_max_output_lines(cli_value, environ=os.environ):
     if count < 0:
         raise ValueError(f"{source} must be a whole number, 0 or more, not {value!r}")
     return count
+
+
+def _resolve_max_output_lines(cli_value, environ=os.environ):
+    return _resolve_count(cli_value, "--max-output-lines", MAX_OUTPUT_LINES_ENV, MAX_RETAINED_LINES, environ)
+
+
+def _resolve_max_output_chars(cli_value, environ=os.environ):
+    return _resolve_count(cli_value, "--max-output-chars", MAX_OUTPUT_CHARS_ENV, MAX_RETAINED_CHARS, environ)
 
 
 def main():
@@ -64,6 +73,10 @@ def main():
                         help="Lines of output one command may return before the rest is cut with "
                              "a notice; 0 for no line cap. Defaults to "
                              f"{MAX_OUTPUT_LINES_ENV}, or {MAX_RETAINED_LINES}")
+    parser.add_argument("--max-output-chars", metavar="N",
+                        help="Characters of output one command may return before the rest is cut "
+                             "with a notice; 0 for no cap. Defaults to "
+                             f"{MAX_OUTPUT_CHARS_ENV}, or {MAX_RETAINED_CHARS}")
 
     # Transport options
     parser.add_argument(
@@ -112,6 +125,7 @@ def main():
     kernel_init_commands = _resolve_init_commands(args.kernel_init_command, KERNEL_INIT_COMMANDS_ENV)
     try:
         max_output_lines = _resolve_max_output_lines(args.max_output_lines)
+        max_output_chars = _resolve_max_output_chars(args.max_output_chars)
     except ValueError as e:
         parser.error(str(e))
 
@@ -128,6 +142,7 @@ def main():
             kernel_init_commands=kernel_init_commands,
             log_dir=args.log_dir,
             max_output_lines=max_output_lines,
+            max_output_chars=max_output_chars,
         ))
     else:  # pragma: no cover - HTTP transport is verified behaviorally (http_transport.yaml), not line-counted
         asyncio.run(serve_http(
@@ -146,6 +161,7 @@ def main():
             allowed_hosts=args.allowed_hosts,
             allowed_origins=args.allowed_origins,
             max_output_lines=max_output_lines,
+            max_output_chars=max_output_chars,
         ))
 
 

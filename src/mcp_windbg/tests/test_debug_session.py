@@ -242,7 +242,7 @@ def make_session(monkeypatch):
     created = []
 
     def _factory(timeout=5, live=False, breaks_on_signal=True, prompt="0:000> ", session_log_path=None,
-                 max_output_lines=None):
+                 max_output_lines=None, max_output_chars=None):
         proc = _FakeProc(
             resumes_on_go=live, breaks_on_signal=breaks_on_signal, prompt=prompt
         )
@@ -251,6 +251,7 @@ def make_session(monkeypatch):
         session = cls(
             debugger_path="fake", launch_args=["fake"], timeout=timeout, verbose=False,
             session_log_path=session_log_path, max_output_lines=max_output_lines,
+            max_output_chars=max_output_chars,
         )
         created.append(session)
         return session, proc
@@ -1172,6 +1173,47 @@ def test_the_line_cap_holds_on_the_unicode_log_path(make_session, monkeypatch, m
         assert output[-1] == "flood line 2599"
     # Still in step: the next reply is its own command's.
     assert session.send_command("r rip") == ["OUT:r rip"]
+
+
+# "flood line 0" to "flood line 9" are 12 characters, 10 to 99 are 13: the first
+# 100 lines are 1290 characters.
+FLOOD_100_CHARS = 10 * 12 + 90 * 13
+
+
+@pytest.mark.parametrize("multibyte", [False, True], ids=["pipe", "unicode-log"])
+def test_the_character_cap_cuts_a_reply(make_session, monkeypatch, multibyte):
+    """--max-output-chars bounds a reply's size when the line cap is raised or
+    lifted, on the pipe and on the Unicode-log path alike."""
+    monkeypatch.setattr(debug_session, "_acp_is_multibyte", lambda: multibyte)
+    session, _ = make_session(max_output_lines=0, max_output_chars=FLOOD_100_CHARS)
+    assert session._log_active is multibyte
+
+    assert len(session.send_command(".flood 100", timeout=20)) == 100
+    output = session.send_command(".flood 5000", timeout=20)
+
+    assert len(output) == 101
+    assert output[-2] == "flood line 99"
+    assert output[-1] == f"... output truncated at {FLOOD_100_CHARS} characters ..."
+    # The cap is per reply, and the session stays in step.
+    assert session.send_command("r rip") == ["OUT:r rip"]
+
+
+def test_the_line_cap_still_applies_under_a_character_cap(make_session):
+    session, _ = make_session(max_output_lines=50, max_output_chars=FLOOD_100_CHARS)
+
+    output = session.send_command(".flood 200", timeout=20)
+
+    assert len(output) == 51
+    assert output[-1] == "... output truncated at 50 lines ..."
+
+
+def test_the_character_cap_holds_on_the_exit_tail(make_session):
+    session, proc = make_session(max_output_lines=0, max_output_chars=25)
+    proc.exit_with(*(f"exit tail {i}" for i in range(6)))
+    session.reader_thread.join(timeout=2)
+
+    assert session._take_output() == ["exit tail 0", "exit tail 1",
+                                      "... output truncated at 25 characters ..."]
 
 
 def test_the_unicode_log_path_bounds_a_single_line(make_session, monkeypatch):

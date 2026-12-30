@@ -68,6 +68,10 @@ TERMINATE_TIMEOUT = 10
 # raises, or sets to 0 for no line cap. The per-line bound is fixed.
 MAX_RETAINED_LINES = 2000
 MAX_RETAINED_LINE_CHARS = 16384
+# The default of --max-output-chars: no cap on a reply's total size beyond
+# the line and per-line bounds. A server that raises or lifts the line cap
+# sets one to keep a reply's size bounded all the same.
+MAX_RETAINED_CHARS = 0
 
 # Where a session log stops growing. A noisy kernel target prints without
 # end, and the log is meant to be read back, so it ends with a notice here
@@ -279,12 +283,33 @@ def _extract_log_output(segment: str) -> List[str]:
     return kept
 
 
-def _bound_output(lines: List[str], max_lines: int) -> List[str]:
+def _cap_output(lines: List[str], max_lines: int, max_chars: int = 0) -> List[str]:
+    """*lines* cut at *max_lines* lines or *max_chars* characters, with a notice.
+
+    The characters counted are the lines' own, without line breaks, as the
+    reader counts them. 0 is no cap, for either.
+    """
+    kept: List[str] = []
+    chars = 0
+    for line in lines:
+        if max_lines and len(kept) == max_lines:
+            kept.append(f"... output truncated at {max_lines} lines ...")
+            break
+        if max_chars and chars + len(line) > max_chars:
+            kept.append(f"... output truncated at {max_chars} characters ...")
+            break
+        kept.append(line)
+        chars += len(line)
+    return kept
+
+
+def _bound_output(lines: List[str], max_lines: int, max_chars: int = 0) -> List[str]:
     """*lines* held to the same bounds the reader applies to pipe output.
 
     The Unicode log path returns the log's own lines rather than the reader's
-    capped buffer, so without this --max-output-lines and the per-line limit
-    would not hold on a multibyte code page. ``max_lines`` 0 is no line cap.
+    capped buffer, so without this --max-output-lines, --max-output-chars and
+    the per-line limit would not hold on a multibyte code page. ``max_lines``
+    or ``max_chars`` 0 is no cap.
     """
     bounded = [
         line[:MAX_RETAINED_LINE_CHARS]
@@ -293,9 +318,7 @@ def _bound_output(lines: List[str], max_lines: int) -> List[str]:
         else line
         for line in (lines if not max_lines else lines[: max_lines + 1])
     ]
-    if max_lines and len(bounded) > max_lines:
-        bounded[max_lines:] = [f"... output truncated at {max_lines} lines ..."]
-    return bounded
+    return _cap_output(bounded, max_lines, max_chars)
 
 
 class DebuggerSession:
@@ -332,6 +355,7 @@ class DebuggerSession:
         verbose: bool,
         session_log_path: Optional[str] = None,
         max_output_lines: Optional[int] = None,
+        max_output_chars: Optional[int] = None,
     ):
         self.debugger_path = debugger_path
         self.timeout = timeout
@@ -340,6 +364,11 @@ class DebuggerSession:
         #: the default, 0 is no line cap. Set before the reader thread starts.
         self.max_output_lines = (
             MAX_RETAINED_LINES if max_output_lines is None else max_output_lines
+        )
+        #: How many characters one command may retain (--max-output-chars),
+        #: line breaks not counted. None is the default, 0 is no cap.
+        self.max_output_chars = (
+            MAX_RETAINED_CHARS if max_output_chars is None else max_output_chars
         )
 
         #: Every line the debugger prints, appended as it arrives, when the
@@ -470,6 +499,11 @@ class DebuggerSession:
 
         buffer: List[str] = []
         max_lines = self.max_output_lines
+        max_chars = self.max_output_chars
+        # Characters retained in buffer, and whether the character cap cut it.
+        # Both start over with each reply: an empty buffer is a new one, or
+        # one cleared from outside the reader.
+        retained_chars, chars_cut = 0, False
         with self.lock:
             self._reader_buffer = buffer
         try:
@@ -514,15 +548,26 @@ class DebuggerSession:
                             + f" ... line truncated at "
                             f"{MAX_RETAINED_LINE_CHARS} characters ..."
                         )
-                    if not max_lines or len(buffer) < max_lines:
-                        buffer.append(line)
-                    elif len(buffer) == max_lines:
-                        # Say so once, then keep draining so the marker
-                        # still completes the command.
+                    if not buffer:
+                        retained_chars, chars_cut = 0, False
+                    # Each cap says so once, then the reader keeps draining so
+                    # the marker still completes the command.
+                    if chars_cut or (max_lines and len(buffer) > max_lines):
+                        pass
+                    elif max_lines and len(buffer) == max_lines:
                         buffer.append(
                             f"... output truncated at "
                             f"{max_lines} lines ..."
                         )
+                    elif max_chars and retained_chars + len(line) > max_chars:
+                        buffer.append(
+                            f"... output truncated at "
+                            f"{max_chars} characters ..."
+                        )
+                        chars_cut = True
+                    else:
+                        buffer.append(line)
+                        retained_chars += len(line)
                     self._on_output_line(line)
         except (IOError, ValueError, AttributeError) as e:
             if self.verbose:
@@ -534,10 +579,7 @@ class DebuggerSession:
                 self._debugger_exited = True
                 # The waiter may not have taken a reply published by its marker.
                 self.output_lines.extend(buffer)
-                if max_lines and len(self.output_lines) > max_lines:
-                    self.output_lines[max_lines:] = [
-                        f"... output truncated at {max_lines} lines ..."
-                    ]
+                self.output_lines[:] = _cap_output(self.output_lines, max_lines, max_chars)
             self._close_session_log()
             self._on_debugger_exit()
             self.ready_event.set()
@@ -899,7 +941,7 @@ class DebuggerSession:
             # has not caught up (it always should, the marker just landed).
             logged = self._read_log_segment(marker)
             if logged is not None:
-                return _bound_output(logged, self.max_output_lines)
+                return _bound_output(logged, self.max_output_lines, self.max_output_chars)
         return pipe_output
 
     # -- Unicode log content channel --------------------------------------

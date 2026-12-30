@@ -265,13 +265,14 @@ async def serve(
     kernel_init_commands: Optional[List[str]] = None,
     log_dir: Optional[str] = None,
     max_output_lines: Optional[int] = None,
+    max_output_chars: Optional[int] = None,
 ) -> None:
     """Run the WinDbg MCP server with stdio transport."""
     content_filter = load_filter_script(filter_script) if filter_script else None
     server = _create_server(
         cdb_path, kd_path, symbols_path, timeout, verbose, content_filter, "stdio",
         auto_dump_dir_symbols, init_commands, kernel_init_commands, log_dir,
-        max_output_lines,
+        max_output_lines, max_output_chars,
     )
 
     options = server.create_initialization_options()
@@ -386,6 +387,7 @@ async def serve_http(  # pragma: no cover - HTTP transport cannot flush coverage
     allowed_hosts: Optional[List[str]] = None,
     allowed_origins: Optional[List[str]] = None,
     max_output_lines: Optional[int] = None,
+    max_output_chars: Optional[int] = None,
 ) -> None:
     """Run the WinDbg MCP server with Streamable HTTP transport."""
     from starlette.applications import Starlette
@@ -397,7 +399,7 @@ async def serve_http(  # pragma: no cover - HTTP transport cannot flush coverage
     server = _create_server(
         cdb_path, kd_path, symbols_path, timeout, verbose, content_filter, "streamable-http",
         auto_dump_dir_symbols, init_commands, kernel_init_commands, log_dir,
-        max_output_lines,
+        max_output_lines, max_output_chars,
     )
 
     security_settings = _build_security_settings(host, port, allowed_hosts, allowed_origins)
@@ -467,6 +469,7 @@ def _create_server(
     kernel_init_commands: Optional[List[str]] = None,
     log_dir: Optional[str] = None,
     max_output_lines: Optional[int] = None,
+    max_output_chars: Optional[int] = None,
 ) -> Server:
     """Create and configure the MCP server with all tools and prompts.
 
@@ -706,6 +709,7 @@ def _create_server(
                 timeout=effective, verbose=verbose, auto_dump_dir_symbols=auto_dump_dir_symbols,
                 session_log_path=_session_log_path(session_id),
                 max_output_lines=max_output_lines,
+                max_output_chars=max_output_chars,
             )
         except Exception as e:
             raise MCPError(INTERNAL_ERROR, f"Failed to open cdb dump session: {e}")
@@ -732,6 +736,7 @@ def _create_server(
                 symbols_path=effective_symbols, timeout=effective, verbose=verbose,
                 session_log_path=_session_log_path(session_id),
                 max_output_lines=max_output_lines,
+                max_output_chars=max_output_chars,
             )
         except Exception as e:
             raise MCPError(INTERNAL_ERROR, f"Failed to open cdb remote session: {e}")
@@ -794,6 +799,7 @@ def _create_server(
                 symbols_path=effective_symbols, timeout=effective, verbose=verbose,
                 session_log_path=_session_log_path(session_id),
                 max_output_lines=max_output_lines,
+                max_output_chars=max_output_chars,
             )
         except Exception as e:
             raise MCPError(INTERNAL_ERROR, f"Failed to open kd session: {e}")
@@ -820,6 +826,7 @@ def _create_server(
                 timeout=effective, verbose=verbose, auto_dump_dir_symbols=auto_dump_dir_symbols,
                 session_log_path=_session_log_path(session_id),
                 max_output_lines=max_output_lines,
+                max_output_chars=max_output_chars,
             )
         except Exception as e:
             raise MCPError(INTERNAL_ERROR, f"Failed to open kd dump session: {e}")

@@ -84,6 +84,7 @@ class KDSession(DebuggerSession):
         auto_dump_dir_symbols: bool = True,
         session_log_path: Optional[str] = None,
         max_output_lines: Optional[int] = None,
+        max_output_chars: Optional[int] = None,
     ):
         """Attach to a kernel target, or open a kernel crash dump.
 
@@ -99,6 +100,7 @@ class KDSession(DebuggerSession):
             auto_dump_dir_symbols: Prepend the dump's directory to the symbol path.
             session_log_path: File to append every debugger output line to.
             max_output_lines: Lines one command may retain; 0 for no line cap.
+            max_output_chars: Characters one command may retain; 0 for no cap.
 
         Raises:
             KDError: kd.exe not found, or the target never connected / broke in.
@@ -147,6 +149,7 @@ class KDSession(DebuggerSession):
             verbose=verbose,
             session_log_path=session_log_path,
             max_output_lines=max_output_lines,
+            max_output_chars=max_output_chars,
         )
 
     def _on_output_line(self, line: str) -> None:
